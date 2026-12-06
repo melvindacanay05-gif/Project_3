@@ -14,11 +14,16 @@
         }
 
         .tile {
-            width: 70px;
-            height: 70px;
+            width: var(--t, 70px);
+            height: var(--t, 70px);
             font-size: 24px;
             cursor: pointer;
         }
+
+        /* .tile.movable {
+            background-color: #ffe08a;
+            border: 2px solid #e6a800;
+        } */
 
         .empty {
             background-color: white;
@@ -27,6 +32,14 @@
     </style>
 
     <h1>Fifteen Puzzle</h1>
+
+    <select onchange="setSize(this.value)">
+        <option value="3">3×3</option>
+        <option value="4" selected>4×4</option>
+        <option value="6">6×6</option>
+        <option value="8">8×8</option>
+        <option value="10">10×10</option>
+    </select>
 
     <div id="board"></div>
 
