@@ -1,107 +1,193 @@
-let board = [];
-let moves = 0;
-let size = 4; // 3, 4, 6, 8 or 10
+// ---------- STATE (single source of truth) ----------
+const state = {
+    gameId: null, size: 4, version: "4x4",
+    board: [], moves: 0, status: "idle", elapsed: 0, syncedAt: 0
+};
+let busy = false;
 
-function startGame() {
-    board = [];
-    for (let i = 1; i < size * size; i++) board.push(i);
-    board.push(0);
-
-    // Shuffle using row/column slides
-    for (let i = 0; i < size * size * 20; i++) {
-        let options = getMovable();
-        slide(options[Math.floor(Math.random() * options.length)]);
-    }
-
-    moves = 0;
-    renderBoard(false);
+// ---------- PUZZLE LOGIC ----------
+// Tiles in the empty space's row or column
+function movable() {
+    const e = state.board.indexOf(0), n = state.size;
+    return state.board.map((_, i) => i).filter(i =>
+        i !== e && (Math.floor(i / n) === Math.floor(e / n) || i % n === e % n));
 }
 
-function setSize(n) {
-    size = Number(n);
-    startGame();
-}
-
-// Every tile in the empty space's row or column can slide
-function getMovable() {
-    let empty = board.indexOf(0);
-    let list = [];
-    for (let i = 0; i < board.length; i++) {
-        if (i === empty) continue;
-        if (Math.floor(i / size) === Math.floor(empty / size) || i % size === empty % size) {
-            list.push(i);
-        }
-    }
-    return list;
-}
-
-// Slide tile at index (and everything between it and the empty space)
-function slide(index) {
-    let empty = board.indexOf(0);
-    if (!getMovable().includes(index)) return false;
-
-    let sameRow = Math.floor(index / size) === Math.floor(empty / size);
-    let step = sameRow ? (index > empty ? 1 : -1) : (index > empty ? size : -size);
-
-    for (let i = empty; i !== index; i += step) {
-        board[i] = board[i + step];
-    }
-    board[index] = 0;
-    return true;
-}
-
-function renderBoard(animate = true) {
-    let boardDiv = document.getElementById("board");
-
-    // Remember old tile positions (for animation)
-    let old = {};
-    boardDiv.querySelectorAll(".tile").forEach(b => {
-        old[b.dataset.tile] = b.getBoundingClientRect();
+// ---------- API ----------
+async function api(action, method, body, query = "") {
+    const res = await fetch("api.php?action=" + action + query, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined
     });
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); }
+    catch (e) { throw new Error("Server did not return JSON: " + text.slice(0, 120)); }
+    if (!json.ok) throw new Error(json.error.message);
+    return json.data;
+}
 
+// ---------- UI ----------
+function fmt(sec) {
+    sec = Math.floor(sec);
+    return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+}
+
+function say(text) {
+    document.getElementById("message").textContent = text;
+}
+
+function render(animate) {
+    const boardDiv = document.getElementById("board");
+
+    // Old positions, for the slide animation
+    const old = {};
+    boardDiv.querySelectorAll(".tile").forEach(b => old[b.dataset.tile] = b.getBoundingClientRect());
+
+    const px = state.size >= 8 ? 45 : 70;
+    boardDiv.style.setProperty("--t", px + "px");
+    boardDiv.style.gridTemplateColumns = `repeat(${state.size}, ${px}px)`;
     boardDiv.innerHTML = "";
-    let tileSize = size >= 8 ? 45 : 70;
-    boardDiv.style.setProperty("--t", tileSize + "px");
-    boardDiv.style.gridTemplateColumns = `repeat(${size}, ${tileSize}px)`;
 
-    let movable = getMovable();
+    const canMove = state.status === "playing" ? movable() : [];
 
-    board.forEach((tile, index) => {
-        let button = document.createElement("button");
+    state.board.forEach((tile, i) => {
+        const b = document.createElement("button");
+        b.className = "tile" + (tile === 0 ? " empty" : "") + (canMove.includes(i) ? " movable" : "");
+        b.dataset.tile = tile;
+        b.textContent = tile || "";
+        b.onclick = () => clickTile(i);
+        boardDiv.appendChild(b);
 
-        button.className = tile === 0 ? "tile empty" : "tile";
-        if (movable.includes(index)) button.classList.add("movable");
-        button.dataset.tile = tile;
-        button.textContent = tile === 0 ? "" : tile;
-
-        button.addEventListener("click", function() {
-            moveTile(index);
-        });
-
-        boardDiv.appendChild(button);
-
-        // Animate from the old position to the new one
-        if (animate && tile !== 0 && old[tile]) {
-            let now = button.getBoundingClientRect();
-            let dx = old[tile].left - now.left;
-            let dy = old[tile].top - now.top;
-            if (dx || dy) {
-                button.animate(
-                    [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }],
-                    { duration: 150, easing: "ease-out" }
-                );
-            }
+        if (animate && tile && old[tile]) {
+            const n = b.getBoundingClientRect();
+            b.animate(
+                [{ transform: `translate(${old[tile].left - n.left}px, ${old[tile].top - n.top}px)` },
+                 { transform: "none" }],
+                { duration: 150, easing: "ease-out" }
+            );
         }
     });
 
-    document.getElementById("moves").textContent = moves;
+    document.getElementById("moves").textContent = state.moves;
+    document.getElementById("size").value = state.size;
+    say(state.status === "won" ? `Solved in ${state.moves} moves and ${fmt(state.elapsed)}!` : "");
 }
 
-function moveTile(index) {
-    if (slide(index)) {
-        moves++;
-        renderBoard();
+// Timer ticks locally; every server response re-syncs it
+setInterval(() => {
+    const t = state.status === "playing"
+        ? state.elapsed + (performance.now() - state.syncedAt) / 1000
+        : state.elapsed;
+    document.getElementById("timer").textContent = fmt(t);
+}, 250);
+
+// ---------- GAME CONTROLLER ----------
+function apply(data, animate) {
+    Object.assign(state, {
+        gameId: data.game_id, size: data.size, version: data.version,
+        board: data.board, moves: data.moves, status: data.status,
+        elapsed: data.elapsed, syncedAt: performance.now()
+    });
+    try { localStorage.setItem("gameId", state.gameId); } catch (e) {}
+    render(animate);
+}
+
+// ---------- AUTH ----------
+function showLoggedIn(profile) {
+    document.getElementById("auth").style.display = profile ? "none" : "";
+    document.getElementById("game").style.display = profile ? "" : "none";
+    if (profile) {
+        const rewards = profile.rewards.map(r => r.name).join(", ") || "none yet";
+        document.getElementById("profile").textContent =
+            `${profile.username} | Level ${profile.level} | XP ${profile.xp} | ` +
+            `Played ${profile.games_played} | Won ${profile.games_won} | Rewards: ${rewards}`;
     }
 }
 
-startGame();
+async function auth(action) {
+    try {
+        const body = {
+            username: document.getElementById("user").value.trim(),
+            password: document.getElementById("pass").value
+        };
+        if (action === "register") body.email = document.getElementById("email").value.trim();
+        const profile = await api(action, "POST", body);
+        say("");
+        showLoggedIn(profile);
+        await resumeOrNew();
+    } catch (e) { say(e.message); }
+}
+
+async function logout() {
+    try { await api("logout", "POST", {}); } catch (e) {}
+    try { localStorage.removeItem("gameId"); } catch (e) {}
+    state.status = "idle";
+    showLoggedIn(null);
+    say("");
+}
+
+async function refreshProfile() {
+    showLoggedIn(await api("me", "GET"));
+}
+
+// ---------- GAME ACTIONS ----------
+async function newGame(size = state.size) {
+    if (busy) return;
+    busy = true;
+    try {
+        apply(await api("new", "POST", { size: Number(size) }), false);
+        await refreshProfile();
+    } catch (e) { say(e.message); }
+    busy = false;
+}
+
+function setSize(v) { newGame(Number(v)); }
+
+async function clickTile(i) {
+    if (busy || state.status !== "playing" || !movable().includes(i)) return;
+    busy = true;
+    try {
+        apply(await api("move", "POST", { game_id: state.gameId, index: i }), true);
+        if (state.status === "won") await refreshProfile();
+    } catch (e) { say(e.message); }
+    busy = false;
+}
+
+// Resume the saved game if it's still in progress, otherwise start a new one
+async function resumeOrNew() {
+    let id = null;
+    try { id = localStorage.getItem("gameId"); } catch (e) {}
+    if (id) {
+        try {
+            const data = await api("state", "GET", null, "&game_id=" + encodeURIComponent(id));
+            if (data.status === "playing") { apply(data, false); return; }
+        } catch (e) {}
+    }
+    await newGame();
+}
+
+// ---------- WIRING (no inline onclick attributes) ----------
+const $ = id => document.getElementById(id);
+$("btnLogin").addEventListener("click", () => auth("login"));
+$("btnRegister").addEventListener("click", () => auth("register"));
+$("btnLogout").addEventListener("click", logout);
+$("btnNew").addEventListener("click", () => newGame());
+$("size").addEventListener("change", e => setSize(e.target.value));
+["user", "email", "pass"].forEach(id => $(id).addEventListener("keydown", e => {
+    if (e.key === "Enter") auth($("email").value.trim() ? "register" : "login");
+}));
+// Any error now shows on the page instead of hiding in the console
+window.addEventListener("error", e => say("Script error: " + e.message));
+window.addEventListener("unhandledrejection", e => say("Error: " + ((e.reason && e.reason.message) || e.reason)));
+say(""); // clears the "JavaScript did not load" banner from index.php
+
+// ---------- STARTUP ----------
+(async () => {
+    try {
+        const profile = await api("me", "GET");
+        showLoggedIn(profile);
+        if (profile) await resumeOrNew();
+    } catch (e) { say(e.message); }
+})();
