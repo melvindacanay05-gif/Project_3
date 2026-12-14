@@ -51,9 +51,11 @@ function render(animate) {
     const old = {};
     boardDiv.querySelectorAll(".tile").forEach(b => old[b.dataset.tile] = b.getBoundingClientRect());
 
-    const px = state.size >= 8 ? 45 : 70;
-    boardDiv.style.setProperty("--t", px + "px");
-    boardDiv.style.gridTemplateColumns = `repeat(${state.size}, ${px}px)`;
+    // tile size: normal max size, but shrink to fit narrow screens
+    // (46px = page padding + board frame, 5px per gap between tiles)
+    const n = state.size, px = n >= 8 ? 45 : 70;
+    boardDiv.style.setProperty("--t", `min(${px}px, calc((100vw - ${46 + 5 * (n - 1)}px) / ${n}))`);
+    boardDiv.style.gridTemplateColumns = `repeat(${n}, var(--t))`;
     // remember which tile had keyboard focus so we can put it back after redrawing
     const focusIdx = [...boardDiv.children].indexOf(document.activeElement);
     boardDiv.innerHTML = "";
@@ -175,6 +177,7 @@ async function auth(action) {
         const profile = await api(action, "POST", body);
         say("");
         showLoggedIn(profile);
+        await loadPrefs();
         await resumeOrNew();
     } catch (e) { say(e.message); }
 }
@@ -211,7 +214,7 @@ function toggleSound() {
 }
 
 function updateSoundButton() {
-    $("btnSound").textContent = "Sound: " + (soundOn ? "on" : "off");
+    $("btnSound").textContent = "Sound: " + (soundOn ? "On" : "Off");
     $("btnSound").setAttribute("aria-pressed", String(soundOn));
 }
 
@@ -228,12 +231,14 @@ let night = hour >= 19 || hour < 7;
 
 function applyTheme() {
     document.body.classList.toggle("night", night);
-    $("btnTheme").textContent = "Theme: " + (night ? "night" : "day");
+    $("btnTheme").textContent = "Theme: " + (night ? "Night" : "Day");
     $("btnTheme").setAttribute("aria-pressed", String(night));
 }
 function toggleTheme() {
     night = !night;
     applyTheme();
+    prefs.theme = night ? "night" : "day";
+    savePrefs();
 }
 
 // motion starts from the system setting, the motion button flips it
@@ -243,9 +248,29 @@ const reducedMotion = () => !motionOn;
 function toggleMotion() {
     motionOn = !motionOn;
     updateMotionButton();
+    prefs.motion = motionOn ? "on" : "off";
+    savePrefs();
+}
+
+// ---------- saved preferences ----------
+// theme, motion and picture mode are saved per player on the server (sound isn't, so it never autoplays)
+let prefs = { theme: "auto", motion: "auto", mode: "reindeer" };
+
+async function loadPrefs() {
+    try { prefs = await api("prefs", "GET"); } catch (e) { return; }   // keep defaults if it fails
+    night = prefs.theme === "auto" ? (hour >= 19 || hour < 7) : prefs.theme === "night";
+    motionOn = prefs.motion === "auto" ? !matchMedia("(prefers-reduced-motion: reduce)").matches : prefs.motion === "on";
+    state.mode = prefs.mode;
+    applyTheme();
+    updateMotionButton();
+}
+
+function savePrefs() {
+    if (state.offline || $("game").style.display === "none") return;   // only when logged in + online
+    api("save_prefs", "POST", prefs).catch(() => {});   // saving is extra, never blocks play
 }
 function updateMotionButton() {
-    $("btnMotion").textContent = "Motion: " + (motionOn ? "on" : "off");
+    $("btnMotion").textContent = "Motion: " + (motionOn ? "On" : "Off");
     $("btnMotion").setAttribute("aria-pressed", String(motionOn));
 }
 
@@ -279,7 +304,7 @@ async function showSkill() {
         const s = await api("skill", "GET", null, "&size=" + state.size);
         const runs = s.runs.map(r => fmt(r.duration) + (r.fast ? " (fast)" : "")).join(", ") || "no wins yet";
         document.getElementById("skill").textContent =
-            `Last ${s.runs.length} win(s) at ${s.size}x${s.size}: ${runs}. Par ${fmt(s.par)}. Next game: Level ${s.next_level}.`;
+            `Last ${s.runs.length} win(s) at ${s.size}×${s.size}: ${runs}. Par ${fmt(s.par)}. Next game: Level ${s.next_level}.`;
     } catch (e) { document.getElementById("skill").textContent = ""; }
 }
 
@@ -300,7 +325,7 @@ function localSolved(b) {
 function localShuffle(n) {
     const b = [...Array(n * n - 1).keys()].map(x => x + 1).concat(0);
     let done = 0;
-    while (done < (n * n) / 2 || localSolved(b)) {   // level 1 amount of slides
+    while (done < 8 || localSolved(b)) {   // level 1 = 8 slides, same as the server
         if (localSlide(b, n, Math.floor(Math.random() * n * n))) done++;
     }
     return b;
@@ -316,7 +341,7 @@ function goOffline(size = state.size) {
     $("auth").style.display = "none";
     $("game").style.display = "";
     $("offline").hidden = false;
-    $("offline").textContent = "server unavailable: playing offline for this visit only. nothing is saved. reload to try the server again.";
+    $("offline").textContent = "Server unavailable: playing offline for this visit only. Nothing is saved. Reload to try the server again.";
     render(false);
 }
 
@@ -397,24 +422,31 @@ function fillTable(id, head, rows) {
 async function showLeaderboard() {
     try {
         const rows = await api("leaderboard", "GET", null, "&size=" + state.size);
-        $("lbTitle").textContent = `leaderboard ${state.size}x${state.size} (fastest wins)`;
-        fillTable("leaderboard", ["#", "player", "mode", "level", "moves", "time", "date"],
-            rows.map((r, i) => [i + 1, r.username, r.mode, r.difficulty, r.moves, fmt(r.duration),
+        $("lbTitle").textContent = `Leaderboard: ${state.size}×${state.size} (Fastest Wins)`;
+        fillTable("leaderboard", ["#", "Player", "Mode", "Level", "Moves", "Time", "Date"],
+            rows.map((r, i) => [i + 1, r.username, cap(r.mode), r.difficulty, r.moves, fmt(r.duration),
                                 new Date(r.finished_at * 1000).toLocaleDateString()]));
     } catch (e) { /* extra, don't block the game */ }
 }
+
+// "reindeer" -> "Reindeer" for tables
+const cap = w => w ? w[0].toUpperCase() + w.slice(1) : w;
 
 async function showStats() {
     try {
         const s = await api("stats", "GET");
         const t = v => (v === null ? "-" : fmt(v));
         fillTable("statsBySize",
-            ["size", "played", "won", "abandoned", "avg moves", "avg time", "best time"],
-            s.by_size.map(r => [`${r.size}x${r.size}`, r.played, r.won, r.abandoned, r.avg_moves ?? "-", t(r.avg_time), t(r.best_time)]));
+            ["Size", "Played", "Won", "Abandoned", "Avg. Moves", "Avg. Time", "Best Time"],
+            s.by_size.map(r => [`${r.size}×${r.size}`, r.played, r.won, r.abandoned, r.avg_moves ?? "-", t(r.avg_time), t(r.best_time)]));
         fillTable("statsHistory",
-            ["date", "size", "mode", "level", "moves", "time", "hints"],
-            s.history.map(r => [new Date(r.finished_at * 1000).toLocaleDateString(), `${r.size}x${r.size}`, r.mode,
+            ["Date", "Size", "Mode", "Level", "Moves", "Time", "Hints"],
+            s.history.map(r => [new Date(r.finished_at * 1000).toLocaleDateString(), `${r.size}×${r.size}`, cap(r.mode),
                                 r.difficulty, r.moves, fmt(r.duration), r.hints_used]));
+        fillTable("statsPopular", ["Mode", "Size", "Games", "Wins"],
+            (s.popular || []).map(r => [cap(r.mode), `${r.size}×${r.size}`, r.games, r.wins]));
+        fillTable("statsSpeed", ["Action", "Requests", "Avg. ms", "Max ms"],
+            (s.speed || []).map(r => [r.action, r.requests, r.avg_ms, r.max_ms]));
     } catch (e) { /* stats are extra, don't block the game */ }
 }
 
@@ -527,7 +559,11 @@ $("btnSound").addEventListener("click", toggleSound);
 $("btnMotion").addEventListener("click", toggleMotion);
 updateMotionButton();   // show the starting state from the system setting
 $("size").addEventListener("change", e => setSize(e.target.value));
-$("mode").addEventListener("change", e => newGame(state.size, e.target.value));
+$("mode").addEventListener("change", e => {
+    prefs.mode = e.target.value;
+    savePrefs();
+    newGame(state.size, e.target.value);
+});
 $("btnTheme").addEventListener("click", toggleTheme);
 applyTheme();   // starts from the real time of day
 ["user", "email", "pass"].forEach(id => $(id).addEventListener("keydown", e => {
@@ -543,6 +579,6 @@ say(""); // clears the "js did not load" warning
     try {
         const profile = await api("me", "GET");
         showLoggedIn(profile);
-        if (profile) await resumeOrNew();
+        if (profile) { await loadPrefs(); await resumeOrNew(); }
     } catch (e) { serverDown(e) ? goOffline() : say(e.message); }
 })();

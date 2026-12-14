@@ -1,8 +1,16 @@
 /* day/night colors, body.night switches them */
-body { --bg: #ffffff; --fg: #1d2333; --panel: #f2f4f7; --line: #cccccc; --msg: #c00000; }
-body.night { --bg: #141a2e; --fg: #e8ecf5; --panel: #232c48; --line: #4a5577; --msg: #ff9a9a; }
-body { font-family: system-ui, sans-serif; max-width: 620px; margin: 24px auto; padding: 0 12px;
-       background: var(--bg); color: var(--fg); }
+body { --bg: #ffffff; --fg: #1d2333; --panel: #f2f4f7; --line: #cccccc; --msg: #c00000; --glass: rgba(255,255,255,.9); }
+body.night { --bg: #141a2e; --fg: #e8ecf5; --panel: #232c48; --line: #4a5577; --msg: #ff9a9a; --glass: rgba(20,26,46,.88); }
+
+/* northern lights behind everything. night theme darkens it with a filter */
+html { background: #1b1033; }
+body::before { content: ""; position: fixed; inset: 0; z-index: -1;
+               background: url(images/background.jpg) center / cover no-repeat; transition: filter .4s; }
+body.night::before { filter: brightness(.4) saturate(.8); }
+
+/* the game sits on a see-through panel so text stays readable */
+body { font-family: system-ui, sans-serif; max-width: 620px; margin: 24px auto; padding: 4px 12px 24px;
+       background: var(--glass); color: var(--fg); border-radius: 14px; }
 #message { color: var(--msg); }
 h1 { margin-bottom: 8px; }
 input, select, button { font-size: 15px; padding: 6px 10px; margin: 3px 2px; }

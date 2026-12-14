@@ -18,7 +18,7 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
         #board[data-level="2"] { border-color: #f2b233; }
         #board[data-level="3"] { border-color: #f07a1a; }
         #board[data-level="4"] { border-color: #d62d2d; }
-        .tile { width: var(--t, 70px); height: var(--t, 70px); font-size: 24px; cursor: pointer;
+        .tile { width: var(--t, 70px); height: var(--t, 70px); font-size: calc(var(--t, 70px) * .34); cursor: pointer; touch-action: manipulation;
                 position: relative; image-rendering: pixelated; background-repeat: no-repeat; }
         .tile.movable { box-shadow: inset 0 0 0 3px #ffd400; }
         .empty { background: var(--panel); border: none; cursor: default; }
@@ -29,7 +29,9 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
         .tile:focus-visible { outline: 3px solid var(--fg); outline-offset: 2px; }   /* keyboard focus ring */
         /* number badge: big on reindeer, small corner on elf, hidden on santa */
         .num { background: rgba(255,255,255,.85); color: #222; border-radius: 4px; padding: 0 4px; font-weight: bold; }
-        #board[data-mode="elf"] .num { position: absolute; top: 2px; left: 2px; font-size: 11px; padding: 0 2px; }
+        #board[data-mode="elf"] .num { position: absolute; top: 2px; left: 2px; font-size: calc(var(--t, 70px) * .18); padding: 0 2px; }
+        /* small screens: tables scroll sideways instead of stretching the page */
+        #stats, #board-leaders { overflow-x: auto; }
         #board[data-mode="santa"] .num { display: none; }
         /* snow on win: falling ❄ characters (js skips it when motion is off) */
         .flake { position: fixed; top: -2em; color: #7cc4ff; pointer-events: none; z-index: 50; animation: fall linear forwards; }
@@ -89,9 +91,9 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
             <button type="button" id="btnHint">Hint</button>
             <button type="button" id="btnPreview">Preview</button>
             <button type="button" id="btnSleigh">Guide My Sleigh Tonight!</button>
-            <button type="button" id="btnSound" aria-pressed="false">Sound: off</button>
-            <button type="button" id="btnMotion" aria-pressed="true">Motion: on</button>
-            <button type="button" id="btnTheme" aria-pressed="false">Theme: day</button>
+            <button type="button" id="btnSound" aria-pressed="false">Sound: Off</button>
+            <button type="button" id="btnMotion" aria-pressed="true">Motion: On</button>
+            <button type="button" id="btnTheme" aria-pressed="false">Theme: Day</button>
         </div>
 
         <section id="story" aria-labelledby="storyHeading">
@@ -100,14 +102,18 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
         </section>
 
         <section id="stats" aria-labelledby="statsHeading">
-            <h2 id="statsHeading">your stats</h2>
+            <h2 id="statsHeading">Your Stats</h2>
             <table id="statsBySize"></table>
-            <h3>difficulty history (last 10 wins)</h3>
+            <h3>Difficulty History (Last 10 Wins)</h3>
             <table id="statsHistory"></table>
+            <h3>Puzzle Popularity (All Players)</h3>
+            <table id="statsPopular"></table>
+            <h3>Server Speed (Last 7 Days)</h3>
+            <table id="statsSpeed"></table>
         </section>
 
         <section id="board-leaders" aria-labelledby="lbTitle">
-            <h2 id="lbTitle">leaderboard</h2>
+            <h2 id="lbTitle">Leaderboard</h2>
             <table id="leaderboard"></table>
         </section>
     </div>

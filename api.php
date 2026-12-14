@@ -3,6 +3,23 @@ session_start();
 header('Content-Type: application/json');
 const DEBUG = false; // true = show raw db errors, only for local testing
 
+// system performance: after every request, log the action, http status and how long it took.
+// runs after out()/fail() exit. if the log table is missing it's silently skipped
+$t0 = microtime(true);
+register_shutdown_function(function () use ($t0) {
+    global $conn, $action;
+    if (empty($conn)) return;
+    try {
+        $conn->rollback();   // never commit a half-finished transaction from a fail()
+        $ms = (int)round((microtime(true) - $t0) * 1000);
+        $st = (int)http_response_code();
+        $a = substr((string)$action, 0, 20);
+        $s = $conn->prepare("INSERT INTO api_log (action, status, ms) VALUES (?, ?, ?)");
+        $s->bind_param('sii', $a, $st, $ms);
+        $s->execute();
+    } catch (Throwable $e) { /* logging is extra, never break a request */ }
+});
+
 // picture modes a game can use
 const MODES = ['reindeer', 'elf', 'santa'];
 
@@ -53,7 +70,7 @@ function solved($b) { return $b === array_merge(range(1, count($b) - 1), [0]); }
 // shuffle with legal slides only so it's always solvable. higher level = more slides
 function shuffled($size, $level) {
     $n = $size * $size;
-    $target = intdiv($n * $level, 2);          // 4x4: lvl 1 = 8 slides, lvl 4 = 32
+    $target = $level * 8;   // same on every size: lvl 1 = 8 slides, lvl 4 = 32 (keeps big boards friendly)
     do {
         $b = array_merge(range(1, $n - 1), [0]);
         $done = 0;
@@ -186,7 +203,7 @@ try {
 
     $action = $_GET['action'] ?? '';
     $in = json_decode(file_get_contents('php://input'), true) ?: [];
-    if (!in_array($action, ['me', 'state', 'skill', 'stats', 'leaderboard']) && $_SERVER['REQUEST_METHOD'] !== 'POST') fail(405, 'method', 'Use POST.');
+    if (!in_array($action, ['me', 'state', 'skill', 'stats', 'leaderboard', 'prefs']) && $_SERVER['REQUEST_METHOD'] !== 'POST') fail(405, 'method', 'Use POST.');
 
     switch ($action) {
 
@@ -346,6 +363,28 @@ try {
              WHERE g.size = ? AND g.status = 'won'
              ORDER BY g.duration, g.moves LIMIT 10", 'i', $size));
 
+    case 'prefs':
+        // saved settings. defaults if the player never saved any
+        $pid = needLogin();
+        $p = row($conn, "SELECT theme, motion, mode FROM preferences WHERE player_id = ?", 'i', $pid);
+        out(200, $p ?: ['theme' => 'auto', 'motion' => 'auto', 'mode' => 'reindeer']);
+
+    case 'save_prefs':
+        // only these exact values are allowed
+        $pid = needLogin();
+        $theme  = $in['theme'] ?? null;
+        $motion = $in['motion'] ?? null;
+        $mode   = $in['mode'] ?? null;
+        if (!in_array($theme, ['auto', 'day', 'night'], true)
+            || !in_array($motion, ['auto', 'on', 'off'], true)
+            || !in_array($mode, MODES, true)) {
+            fail(400, 'invalid_prefs', 'Theme must be auto/day/night, motion auto/on/off, mode reindeer/elf/santa.');
+        }
+        q($conn, "INSERT INTO preferences (player_id, theme, motion, mode) VALUES (?, ?, ?, ?)
+                  ON DUPLICATE KEY UPDATE theme = VALUES(theme), motion = VALUES(motion), mode = VALUES(mode)",
+          'isss', $pid, $theme, $motion, $mode);
+        out(200, ['theme' => $theme, 'motion' => $motion, 'mode' => $mode]);
+
     case 'stats':
         // read only: totals per board size + your last 10 wins (difficulty history)
         $pid = needLogin();
@@ -363,7 +402,18 @@ try {
             "SELECT size, mode, difficulty, moves, duration, hints_used, finished_at
              FROM games WHERE player_id = ? AND status = 'won'
              ORDER BY finished_at DESC LIMIT 10", 'i', $pid);
-        out(200, ['by_size' => $bySize, 'history' => $history]);
+        // puzzle popularity: games per mode + size, everyone included
+        $popular = rows($conn,
+            "SELECT mode, size, COUNT(*) AS games, SUM(status = 'won') AS wins
+             FROM games GROUP BY mode, size ORDER BY games DESC LIMIT 10");
+        // server speed from api_log (blank if that table doesn't exist yet)
+        try {
+            $speed = rows($conn,
+                "SELECT action, COUNT(*) AS requests, ROUND(AVG(ms)) AS avg_ms, MAX(ms) AS max_ms
+                 FROM api_log WHERE created_at > NOW() - INTERVAL 7 DAY
+                 GROUP BY action ORDER BY requests DESC");
+        } catch (Throwable $e) { $speed = []; }
+        out(200, ['by_size' => $bySize, 'history' => $history, 'popular' => $popular, 'speed' => $speed]);
 
     case 'skill':
         // read only: last 3 wins + the level the next game will get
