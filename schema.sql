@@ -16,6 +16,7 @@ CREATE TABLE games (
     id            CHAR(32) PRIMARY KEY,
     player_id     INT UNSIGNED NOT NULL,
     size          TINYINT UNSIGNED NOT NULL,
+    difficulty    TINYINT UNSIGNED NOT NULL DEFAULT 1,
     initial_board TEXT NOT NULL,
     board         TEXT NOT NULL,
     moves         INT UNSIGNED NOT NULL DEFAULT 0,
@@ -24,9 +25,11 @@ CREATE TABLE games (
     finished_at   INT UNSIGNED NULL,
     duration      INT UNSIGNED NULL,
     CHECK (size IN (3,4,6,8,10)),
+    CHECK (difficulty BETWEEN 1 AND 4),
     FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE,
     KEY idx_player (player_id, status),
-    KEY idx_best (size, status, duration)
+    KEY idx_best (size, status, duration),
+    KEY idx_skill (player_id, size, status, finished_at)
 ) ENGINE=InnoDB;
 
 CREATE TABLE moves (

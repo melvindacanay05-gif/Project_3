@@ -45,7 +45,8 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
 
         <div id="board"></div>
 
-        <p>Moves: <span id="moves">0</span> | Time: <span id="timer">0:00</span></p>
+        <p>Moves: <span id="moves">0</span> | Time: <span id="timer">0:00</span> | Difficulty: Level <span id="level">1</span> of 4</p>
+        <p id="skill"></p>
         <button type="button" id="btnNew">New Game</button>
     </div>
 

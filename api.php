@@ -1,7 +1,7 @@
 <?php
 session_start();
 header('Content-Type: application/json');
-const DEBUG = true; // set to false before you submit
+const DEBUG = false; // true shows raw database errors to the browser: only for local debugging
 
 // Win-count milestones that earn a reward
 const REWARDS = [1 => 'First Win', 5 => 'Five Wins', 10 => 'Ten Wins'];
@@ -39,13 +39,39 @@ function slide(&$b, $size, $i) {
     return true;
 }
 function solved($b) { return $b === array_merge(range(1, count($b) - 1), [0]); }
-function shuffled($size) {
+// Shuffle with legal row/column slides only, so the board is always solvable.
+// Higher level = more slides = harder board.
+function shuffled($size, $level) {
     $n = $size * $size;
+    $target = intdiv($n * $level, 2);          // 4x4: level 1 = 8 slides ... level 4 = 32 slides
     do {
         $b = array_merge(range(1, $n - 1), [0]);
-        for ($i = 0; $i < $n * 50; $i++) slide($b, $size, random_int(0, $n - 1));
+        $done = 0;
+        while ($done < $target) {
+            if (slide($b, $size, random_int(0, $n - 1))) $done++;
+        }
     } while (solved($b));
     return $b;
+}
+
+// ---------- adaptive difficulty ----------
+// Next level = 1 + number of FAST wins among the player's last 3 WON games at this size.
+// Only status = 'won' rows are read, so abandoned or unfinished games can never change the level.
+function parSeconds($size) { return $size * $size * 3; }   // 3x3: 27s, 4x4: 48s, 6x6: 108s
+function skill($conn, $pid, $size) {
+    $par = parSeconds($size);
+    $runs = rows($conn,
+        "SELECT difficulty, moves, duration FROM games
+         WHERE player_id = ? AND size = ? AND status = 'won'
+         ORDER BY finished_at DESC LIMIT 3", 'ii', $pid, $size);
+    $fast = 0;
+    foreach ($runs as &$r) {
+        $r = ['difficulty' => (int)$r['difficulty'], 'moves' => (int)$r['moves'],
+              'duration' => (int)$r['duration'], 'fast' => (int)$r['duration'] <= $par];
+        if ($r['fast']) $fast++;
+    }
+    unset($r);
+    return ['size' => $size, 'par' => $par, 'runs' => $runs, 'next_level' => 1 + $fast];
 }
 
 // ---------- session and response helpers ----------
@@ -61,6 +87,7 @@ function view($g) {
     $end = $g['finished_at'] ?? time();
     return [
         'game_id' => $g['id'], 'size' => (int)$g['size'], 'version' => $g['size'] . 'x' . $g['size'],
+        'difficulty' => (int)$g['difficulty'],
         'board' => json_decode($g['board']), 'moves' => (int)$g['moves'],
         'status' => $g['status'], 'elapsed' => (int)$end - (int)$g['started_at'],
     ];
@@ -77,7 +104,7 @@ try {
 
     $action = $_GET['action'] ?? '';
     $in = json_decode(file_get_contents('php://input'), true) ?: [];
-    if (!in_array($action, ['me', 'state']) && $_SERVER['REQUEST_METHOD'] !== 'POST') fail(405, 'method', 'Use POST.');
+    if (!in_array($action, ['me', 'state', 'skill']) && $_SERVER['REQUEST_METHOD'] !== 'POST') fail(405, 'method', 'Use POST.');
 
     switch ($action) {
 
@@ -118,12 +145,14 @@ try {
         if (!in_array($size, [3, 4, 6, 8, 10], true)) fail(400, 'invalid_size', 'Size must be 3, 4, 6, 8 or 10.');
 
         $id = bin2hex(random_bytes(16));
-        $board = json_encode(shuffled($size));
 
         $conn->begin_transaction();
+        // Abandon first. Abandoned games are never read by skill(), so this cannot affect the level.
         q($conn, "UPDATE games SET status = 'abandoned' WHERE player_id = ? AND status = 'playing'", 'i', $pid);
-        q($conn, "INSERT INTO games (id, player_id, size, initial_board, board, started_at) VALUES (?, ?, ?, ?, ?, ?)",
-          'siissi', $id, $pid, $size, $board, $board, time());
+        $level = skill($conn, $pid, $size)['next_level'];
+        $board = json_encode(shuffled($size, $level));
+        q($conn, "INSERT INTO games (id, player_id, size, difficulty, initial_board, board, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          'siiissi', $id, $pid, $size, $level, $board, $board, time());
         q($conn, "UPDATE players SET games_played = games_played + 1 WHERE id = ?", 'i', $pid);
         $conn->commit();
 
@@ -168,6 +197,13 @@ try {
         $conn->commit();
 
         out(200, view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id)));
+
+    case 'skill':
+        // Read-only: shows the runs used and the level the NEXT game will get (the prediction).
+        $pid = needLogin();
+        $size = (int)($_GET['size'] ?? 0);
+        if (!in_array($size, [3, 4, 6, 8, 10], true)) fail(400, 'invalid_size', 'Size must be 3, 4, 6, 8 or 10.');
+        out(200, skill($conn, $pid, $size));
 
     case 'state':
         $pid = needLogin();

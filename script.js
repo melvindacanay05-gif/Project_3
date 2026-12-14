@@ -1,6 +1,6 @@
 // ---------- STATE (single source of truth) ----------
 const state = {
-    gameId: null, size: 4, version: "4x4",
+    gameId: null, size: 4, version: "4x4", difficulty: 1,
     board: [], moves: 0, status: "idle", elapsed: 0, syncedAt: 0
 };
 let busy = false;
@@ -71,6 +71,7 @@ function render(animate) {
     });
 
     document.getElementById("moves").textContent = state.moves;
+    document.getElementById("level").textContent = state.difficulty;
     document.getElementById("size").value = state.size;
     say(state.status === "won" ? `Solved in ${state.moves} moves and ${fmt(state.elapsed)}!` : "");
 }
@@ -86,7 +87,7 @@ setInterval(() => {
 // ---------- GAME CONTROLLER ----------
 function apply(data, animate) {
     Object.assign(state, {
-        gameId: data.game_id, size: data.size, version: data.version,
+        gameId: data.game_id, size: data.size, version: data.version, difficulty: data.difficulty,
         board: data.board, moves: data.moves, status: data.status,
         elapsed: data.elapsed, syncedAt: performance.now()
     });
@@ -132,6 +133,17 @@ async function refreshProfile() {
     showLoggedIn(await api("me", "GET"));
 }
 
+// ---------- ADAPTIVE DIFFICULTY ----------
+// Shows the last 3 wins at this size and the level the NEXT game will get.
+async function showSkill() {
+    try {
+        const s = await api("skill", "GET", null, "&size=" + state.size);
+        const runs = s.runs.map(r => fmt(r.duration) + (r.fast ? " (fast)" : "")).join(", ") || "no wins yet";
+        document.getElementById("skill").textContent =
+            `Last ${s.runs.length} win(s) at ${s.size}x${s.size}: ${runs}. Par ${fmt(s.par)}. Next game: Level ${s.next_level}.`;
+    } catch (e) { document.getElementById("skill").textContent = ""; }
+}
+
 // ---------- GAME ACTIONS ----------
 async function newGame(size = state.size) {
     if (busy) return;
@@ -139,6 +151,7 @@ async function newGame(size = state.size) {
     try {
         apply(await api("new", "POST", { size: Number(size) }), false);
         await refreshProfile();
+        showSkill();
     } catch (e) { say(e.message); }
     busy = false;
 }
@@ -150,7 +163,7 @@ async function clickTile(i) {
     busy = true;
     try {
         apply(await api("move", "POST", { game_id: state.gameId, index: i }), true);
-        if (state.status === "won") await refreshProfile();
+        if (state.status === "won") { await refreshProfile(); showSkill(); }
     } catch (e) { say(e.message); }
     busy = false;
 }
@@ -162,7 +175,7 @@ async function resumeOrNew() {
     if (id) {
         try {
             const data = await api("state", "GET", null, "&game_id=" + encodeURIComponent(id));
-            if (data.status === "playing") { apply(data, false); return; }
+            if (data.status === "playing") { apply(data, false); showSkill(); return; }
         } catch (e) {}
     }
     await newGame();
