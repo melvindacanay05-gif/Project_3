@@ -31,7 +31,8 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
         .num { background: rgba(255,255,255,.85); color: #222; border-radius: 4px; padding: 0 4px; font-weight: bold; }
         #board[data-mode="elf"] .num { position: absolute; top: 2px; left: 2px; font-size: calc(var(--t, 70px) * .18); padding: 0 2px; }
         /* small screens: tables scroll sideways instead of stretching the page */
-        #stats, #board-leaders { overflow-x: auto; }
+        #stats, #board-leaders { overflow-x: auto; }   /* tabindex=0 in the html so keyboard users can scroll them */
+        #stats:focus-visible, #board-leaders:focus-visible { outline: 3px solid var(--fg); }
         #board[data-mode="santa"] .num { display: none; }
         /* snow on win: falling ❄ characters (js skips it when motion is off) */
         .flake { position: fixed; top: -2em; color: #7cc4ff; pointer-events: none; z-index: 50; animation: fall linear forwards; }
@@ -101,7 +102,7 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
             <div id="storyChapters"></div>
         </section>
 
-        <section id="stats" aria-labelledby="statsHeading">
+        <section id="stats" aria-labelledby="statsHeading" tabindex="0">
             <h2 id="statsHeading">Your Stats</h2>
             <table id="statsBySize"></table>
             <h3>Difficulty History (Last 10 Wins)</h3>
@@ -112,9 +113,12 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
             <table id="statsSpeed"></table>
         </section>
 
-        <section id="board-leaders" aria-labelledby="lbTitle">
+        <section id="board-leaders" aria-labelledby="lbTitle" tabindex="0">
             <h2 id="lbTitle">Leaderboard</h2>
+            <h3>No Help Used</h3>
             <table id="leaderboard"></table>
+            <h3>With Hints, Previews or Sleigh</h3>
+            <table id="leaderboardHelp"></table>
         </section>
     </div>
 

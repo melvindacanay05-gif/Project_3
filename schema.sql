@@ -26,6 +26,7 @@ CREATE TABLE games (
     moves         INT UNSIGNED NOT NULL DEFAULT 0,
     hints_used    TINYINT UNSIGNED NOT NULL DEFAULT 0,
     previews_used TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    assisted      TINYINT UNSIGNED NOT NULL DEFAULT 0,   -- 1 once a hint, preview or sleigh was used (reset keeps it)
     status        ENUM('playing','won','abandoned') NOT NULL DEFAULT 'playing',
     started_at    INT UNSIGNED NOT NULL,
     finished_at   INT UNSIGNED NULL,

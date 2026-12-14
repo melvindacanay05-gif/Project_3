@@ -202,7 +202,13 @@ try {
     require 'db.php';
 
     $action = $_GET['action'] ?? '';
-    $in = json_decode(file_get_contents('php://input'), true) ?: [];
+    // body must be a json object. broken json gets a 400, never quietly treated as empty
+    $raw = file_get_contents('php://input');
+    $in = [];
+    if (trim($raw) !== '') {
+        $in = json_decode($raw, true);
+        if (!is_array($in)) fail(400, 'invalid_json', 'Request body must be a JSON object.');
+    }
     if (!in_array($action, ['me', 'state', 'skill', 'stats', 'leaderboard', 'prefs']) && $_SERVER['REQUEST_METHOD'] !== 'POST') fail(405, 'method', 'Use POST.');
 
     switch ($action) {
@@ -304,7 +310,7 @@ try {
             if ($bank <= 0) fail(409, 'none_left', 'No ' . $kind . ' left for this puzzle.');
             q($conn, "UPDATE players SET bonus_hints = bonus_hints - 1 WHERE id = ?", 'i', $pid);
         }
-        q($conn, "UPDATE games SET $col = $col + 1 WHERE id = ?", 's', $id);   // $col is always one of the two names above
+        q($conn, "UPDATE games SET $col = $col + 1, assisted = 1 WHERE id = ?", 's', $id);   // $col is always one of the two names above
         $conn->commit();
 
         $data = view(game($conn, $id));
@@ -324,6 +330,7 @@ try {
         $boosts = (int)row($conn, "SELECT boosts FROM players WHERE id = ? FOR UPDATE", 'i', $pid)['boosts'];
         if ($boosts <= 0) fail(409, 'no_boosts', 'No sleigh boosts left. Win on level 3 or 4 to earn one.');
         q($conn, "UPDATE players SET boosts = boosts - 1 WHERE id = ?", 'i', $pid);
+        q($conn, "UPDATE games SET assisted = 1 WHERE id = ?", 's', $id);
 
         $board = json_decode($g['board']);
         $n = (int)$g['moves'];
@@ -339,7 +346,8 @@ try {
         out(200, view(game($conn, $id)));
 
     case 'reset':
-        // back to this game's starting board. timer keeps going + used hints stay used
+        // back to this game's starting board: moves 0, timer waits for the first move again,
+        // free hints + previews come back. spent gift hints stay spent, and assisted stays 1 if help was used
         $pid = needLogin();
         $id = $in['game_id'] ?? null;
         if (!is_string($id)) fail(400, 'invalid_request', 'game_id is required.');
@@ -349,19 +357,25 @@ try {
         if (!$g) fail(404, 'not_found', 'Game not found.');
         if ($g['status'] !== 'playing') fail(409, 'game_over', 'Game is not in progress.');
         q($conn, "DELETE FROM moves WHERE game_id = ?", 's', $id);   // so move numbers can start at 1 again
-        q($conn, "UPDATE games SET board = initial_board, moves = 0 WHERE id = ?", 's', $id);
+        q($conn, "UPDATE games SET board = initial_board, moves = 0, started_at = 0, hints_used = 0, previews_used = 0 WHERE id = ?", 's', $id);
         $conn->commit();
         out(200, view(game($conn, $id)));
 
     case 'leaderboard':
-        // top 10 fastest wins for one board size, everyone included
+        // fastest wins for one board size + one level. no-help and with-help runs are ranked apart
+        // ties: fewer moves, then whoever finished first
         $size = (int)($_GET['size'] ?? 0);
+        $level = (int)($_GET['difficulty'] ?? 1);
         if (!in_array($size, [3, 4, 6, 8, 10], true)) fail(400, 'invalid_size', 'Size must be 3, 4, 6, 8 or 10.');
-        out(200, rows($conn,
-            "SELECT p.username, g.mode, g.difficulty, g.moves, g.duration, g.finished_at
-             FROM games g JOIN players p ON p.id = g.player_id
-             WHERE g.size = ? AND g.status = 'won'
-             ORDER BY g.duration, g.moves LIMIT 10", 'i', $size));
+        if ($level < 1 || $level > 4) fail(400, 'invalid_difficulty', 'Difficulty must be 1 to 4.');
+        $top = function ($assisted) use ($conn, $size, $level) {
+            return rows($conn,
+                "SELECT p.username, g.mode, g.difficulty, g.moves, g.duration, g.finished_at
+                 FROM games g JOIN players p ON p.id = g.player_id
+                 WHERE g.size = ? AND g.difficulty = ? AND g.status = 'won' AND g.assisted = ?
+                 ORDER BY g.duration, g.moves, g.finished_at, g.id LIMIT 10", 'iii', $size, $level, $assisted);
+        };
+        out(200, ['size' => $size, 'difficulty' => $level, 'no_help' => $top(0), 'with_help' => $top(1)]);
 
     case 'prefs':
         // saved settings. defaults if the player never saved any
@@ -399,7 +413,7 @@ try {
              FROM games WHERE player_id = ?
              GROUP BY size ORDER BY size", 'i', $pid);
         $history = rows($conn,
-            "SELECT size, mode, difficulty, moves, duration, hints_used, finished_at
+            "SELECT size, mode, difficulty, moves, duration, hints_used, assisted, finished_at
              FROM games WHERE player_id = ? AND status = 'won'
              ORDER BY finished_at DESC LIMIT 10", 'i', $pid);
         // puzzle popularity: games per mode + size, everyone included

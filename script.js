@@ -16,11 +16,22 @@ function movable() {
 
 // ---------- api ----------
 async function api(action, method, body, query = "") {
-    const res = await fetch("api.php?action=" + action + query, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: body ? JSON.stringify(body) : undefined
-    });
+    // give up after 10 secs so a stuck request shows a timeout message instead of hanging
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10000);
+    let res;
+    try {
+        res = await fetch("api.php?action=" + action + query, {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: body ? JSON.stringify(body) : undefined,
+            signal: ctrl.signal
+        });
+    } catch (e) {
+        if (e.name === "AbortError")   // status 0 = timeout, not "server down"
+            throw Object.assign(new Error("The server took too long (10 s). Refresh to see what was saved, then try again."), { status: 0 });
+        throw e;   // no status = network down
+    } finally { clearTimeout(timer); }
     const text = await res.text();
     let json;
     try { json = JSON.parse(text); }
@@ -421,11 +432,13 @@ function fillTable(id, head, rows) {
 
 async function showLeaderboard() {
     try {
-        const rows = await api("leaderboard", "GET", null, "&size=" + state.size);
-        $("lbTitle").textContent = `Leaderboard: ${state.size}×${state.size} (Fastest Wins)`;
-        fillTable("leaderboard", ["#", "Player", "Mode", "Level", "Moves", "Time", "Date"],
-            rows.map((r, i) => [i + 1, r.username, cap(r.mode), r.difficulty, r.moves, fmt(r.duration),
+        const lb = await api("leaderboard", "GET", null, "&size=" + state.size + "&difficulty=" + state.difficulty);
+        $("lbTitle").textContent = `Leaderboard: ${lb.size}×${lb.size}, Level ${lb.difficulty} (Fastest Wins)`;
+        const fill = (id, rows) => fillTable(id, ["#", "Player", "Mode", "Moves", "Time (m:ss)", "Date"],
+            rows.map((r, i) => [i + 1, r.username, cap(r.mode), r.moves, fmt(r.duration),
                                 new Date(r.finished_at * 1000).toLocaleDateString()]));
+        fill("leaderboard", lb.no_help);
+        fill("leaderboardHelp", lb.with_help);
     } catch (e) { /* extra, don't block the game */ }
 }
 
@@ -437,15 +450,15 @@ async function showStats() {
         const s = await api("stats", "GET");
         const t = v => (v === null ? "-" : fmt(v));
         fillTable("statsBySize",
-            ["Size", "Played", "Won", "Abandoned", "Avg. Moves", "Avg. Time", "Best Time"],
+            ["Size", "Played", "Won (n)", "Abandoned", "Avg. Moves (of n wins)", "Avg. Time (m:ss)", "Best Time (m:ss)"],
             s.by_size.map(r => [`${r.size}×${r.size}`, r.played, r.won, r.abandoned, r.avg_moves ?? "-", t(r.avg_time), t(r.best_time)]));
         fillTable("statsHistory",
-            ["Date", "Size", "Mode", "Level", "Moves", "Time", "Hints"],
+            ["Date", "Size", "Mode", "Level", "Moves", "Time (m:ss)", "Hints", "Any Help"],
             s.history.map(r => [new Date(r.finished_at * 1000).toLocaleDateString(), `${r.size}×${r.size}`, cap(r.mode),
-                                r.difficulty, r.moves, fmt(r.duration), r.hints_used]));
+                                r.difficulty, r.moves, fmt(r.duration), r.hints_used, Number(r.assisted) ? "Yes" : "No"]));
         fillTable("statsPopular", ["Mode", "Size", "Games", "Wins"],
             (s.popular || []).map(r => [cap(r.mode), `${r.size}×${r.size}`, r.games, r.wins]));
-        fillTable("statsSpeed", ["Action", "Requests", "Avg. ms", "Max ms"],
+        fillTable("statsSpeed", ["Action", "Requests (n)", "Avg. ms", "Max ms"],
             (s.speed || []).map(r => [r.action, r.requests, r.avg_ms, r.max_ms]));
     } catch (e) { /* stats are extra, don't block the game */ }
 }
@@ -477,7 +490,7 @@ async function clickTile(i) {
     busy = false;
 }
 
-// back to the starting board, moves go to 0
+// back to the starting board: moves 0, timer waits for the next move, free hints + previews come back
 async function reset() {
     if (busy || previewing || state.status !== "playing") return;
     if (state.offline) { state.board = state.initial.slice(); state.moves = 0; return render(false); }
