@@ -1,5 +1,5 @@
 <?php
-// REAL credentials. Do NOT commit this file (it is in .gitignore).
+// real login, don't commit this (it's gitignored)
 return [
     'host' => 'localhost',
     'user' => 'mdacanay2',

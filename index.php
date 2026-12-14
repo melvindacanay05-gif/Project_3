@@ -1,5 +1,5 @@
 <?php
-// Stop browsers from serving a stale copy of this page or of script.js
+// stop browsers from using an old copy of the page or script.js
 header('Cache-Control: no-store, max-age=0');
 $v = @filemtime(__DIR__ . '/script.js') ?: time();
 ?>
@@ -16,12 +16,16 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
         .tile.movable { background-color: #ffe08a; border: 2px solid #e6a800; }
         .empty { background-color: white; border: none; cursor: default; }
         .tile.hint { background-color: #ff9aa2; border: 3px solid #c00; }
+        #board-leaders table, #stats table { border-collapse: collapse; margin: 6px 0 14px; font-size: 14px; }
+        #board-leaders th, #board-leaders td, #stats th, #stats td { border: 1px solid #ccc; padding: 4px 8px; text-align: center; }
+        #stats h2 { font-size: 18px; margin-top: 18px; } #stats h3 { font-size: 15px; }
     </style>
 </head>
 <body>
     <h1>Fifteen Puzzle</h1>
 
-    <!-- If you can still read this sentence, script.js did NOT run. The script clears it on load. -->
+    <!-- if you can still see this line, script.js didn't run (it clears it on load) -->
+    <p id="offline" role="status" hidden style="background:#fff3cd;padding:8px;border-radius:6px"></p>
     <p id="message" style="color:#c00">JavaScript did not load. Press Ctrl+Shift+R to hard refresh, then check the browser console (F12).</p>
 
     <div id="auth">
@@ -48,9 +52,27 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
 
         <p>Moves: <span id="moves">0</span> | Time: <span id="timer">0:00</span> | Difficulty: Level <span id="level">1</span> of 4</p>
         <p id="skill"></p>
-        <button type="button" id="btnNew">New Game</button>
-        <button type="button" id="btnHint">Hint</button>
-        <button type="button" id="btnPreview">Preview</button>
+
+        <!-- game controls -->
+        <div id="controls">
+            <button type="button" id="btnNew">New Game</button>
+            <button type="button" id="btnReset">Reset</button>
+            <button type="button" id="btnHint">Hint</button>
+            <button type="button" id="btnPreview">Preview</button>
+            <button type="button" id="btnSound" aria-pressed="false">Sound: off</button>
+        </div>
+
+        <section id="stats" aria-labelledby="statsHeading">
+            <h2 id="statsHeading">your stats</h2>
+            <table id="statsBySize"></table>
+            <h3>difficulty history (last 10 wins)</h3>
+            <table id="statsHistory"></table>
+        </section>
+
+        <section id="board-leaders" aria-labelledby="lbTitle">
+            <h2 id="lbTitle">leaderboard</h2>
+            <table id="leaderboard"></table>
+        </section>
     </div>
 
     <script src="script.js?v=<?= $v ?>"></script>

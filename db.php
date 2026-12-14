@@ -1,8 +1,7 @@
 <?php
-// Database credentials are NOT stored in source control.
-// They live in db_config.php (same folder), which is listed in .gitignore.
-// Copy db_config.example.php to db_config.php and fill in your course-assigned values.
-// If someone opens db_config.php in a browser, PHP runs it and prints nothing.
+// db login lives in db_config.php (gitignored), not here
+// copy db_config.example.php to db_config.php and fill it in
+// opening db_config.php in a browser just shows a blank page
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
 $cfgFile = __DIR__ . '/db_config.php';

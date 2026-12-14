@@ -1,9 +1,9 @@
 <?php
 session_start();
 header('Content-Type: application/json');
-const DEBUG = false; // true shows raw database errors to the browser: only for local debugging
+const DEBUG = false; // true = show raw db errors, only for local testing
 
-// Win-count milestones that earn a reward
+// wins needed for each reward
 const REWARDS = [1 => 'First Win', 5 => 'Five Wins', 10 => 'Ten Wins'];
 
 function out($status, $data = null) {
@@ -17,7 +17,7 @@ function fail($status, $code, $msg) {
     exit;
 }
 
-// ---------- database helpers (every query is a prepared statement) ----------
+// ---------- db helpers (every query is a prepared statement) ----------
 function q($conn, $sql, $types = '', ...$p) {
     $s = $conn->prepare($sql);
     if ($types) $s->bind_param($types, ...$p);
@@ -39,11 +39,10 @@ function slide(&$b, $size, $i) {
     return true;
 }
 function solved($b) { return $b === array_merge(range(1, count($b) - 1), [0]); }
-// Shuffle with legal row/column slides only, so the board is always solvable.
-// Higher level = more slides = harder board.
+// shuffle with legal slides only so it's always solvable. higher level = more slides
 function shuffled($size, $level) {
     $n = $size * $size;
-    $target = intdiv($n * $level, 2);          // 4x4: level 1 = 8 slides ... level 4 = 32 slides
+    $target = intdiv($n * $level, 2);          // 4x4: lvl 1 = 8 slides, lvl 4 = 32
     do {
         $b = array_merge(range(1, $n - 1), [0]);
         $done = 0;
@@ -55,12 +54,12 @@ function shuffled($size, $level) {
 }
 
 // ---------- assistance: hints and previews ----------
-// Harder level = MORE help, because harder boards are shuffled more. Easy boards need little help.
-// Hints: level, capped at 3 (1, 2, 3, 3). Previews: 1 on levels 1-2, 2 on levels 3-4.
+// harder level = more help since those boards are more shuffled
+// hints: 1, 2, 3, 3. previews: 1, 1, 2, 2
 function allowance($level) {
     return ['hints' => min($level, 3), 'previews' => $level <= 2 ? 1 : 2];
 }
-// Sum of how far each tile is from its goal square (0 = solved)
+// how far every tile is from home added up (0 = solved)
 function manhattan($b, $size) {
     $d = 0;
     foreach ($b as $i => $t) {
@@ -70,8 +69,8 @@ function manhattan($b, $size) {
     }
     return $d;
 }
-// Greedy hint: try every legal move, suggest the one that leaves the board closest to solved.
-// Fast on every size, but it is a suggestion, not a guaranteed shortest solution.
+// try every legal move, pick the one that gets closest to solved
+// fast on any size, but just a suggestion, not the shortest solution
 function bestMove($b, $size) {
     $best = null; $bestD = PHP_INT_MAX;
     for ($i = 0; $i < count($b); $i++) {
@@ -84,9 +83,9 @@ function bestMove($b, $size) {
 }
 
 // ---------- adaptive difficulty ----------
-// Next level = 1 + number of FAST wins among the player's last 3 WON games at this size.
-// Only status = 'won' rows are read, so abandoned or unfinished games can never change the level.
-function parSeconds($size) { return $size * $size * 3; }   // 3x3: 27s, 4x4: 48s, 6x6: 108s
+// next level = 1 + fast wins in your last 3 wins at this size
+// only reads 'won' games, so abandoned ones don't count
+function parSeconds($size) { return $size * $size * 3; }   // par: 3x3 27s, 4x4 48s, 6x6 108s
 function skill($conn, $pid, $size) {
     $par = parSeconds($size);
     $runs = rows($conn,
@@ -103,7 +102,7 @@ function skill($conn, $pid, $size) {
     return ['size' => $size, 'par' => $par, 'runs' => $runs, 'next_level' => 1 + $fast];
 }
 
-// ---------- session and response helpers ----------
+// ---------- session + response helpers ----------
 function needLogin() {
     if (empty($_SESSION['pid'])) fail(401, 'login_required', 'Please log in.');
     return (int)$_SESSION['pid'];
@@ -135,7 +134,7 @@ try {
 
     $action = $_GET['action'] ?? '';
     $in = json_decode(file_get_contents('php://input'), true) ?: [];
-    if (!in_array($action, ['me', 'state', 'skill']) && $_SERVER['REQUEST_METHOD'] !== 'POST') fail(405, 'method', 'Use POST.');
+    if (!in_array($action, ['me', 'state', 'skill', 'stats', 'leaderboard']) && $_SERVER['REQUEST_METHOD'] !== 'POST') fail(405, 'method', 'Use POST.');
 
     switch ($action) {
 
@@ -148,7 +147,7 @@ try {
         if (strlen($pw) < 8) fail(400, 'weak_password', 'Password must be at least 8 characters.');
 
         q($conn, "INSERT INTO players (username, email, password_hash) VALUES (?, ?, ?)",
-          'sss', $u, $mail, password_hash($pw, PASSWORD_DEFAULT)); // duplicate -> caught below as 409
+          'sss', $u, $mail, password_hash($pw, PASSWORD_DEFAULT)); // dupes get caught below as 409
         $pid = (int)$conn->insert_id;
         signIn($pid);
         out(201, profile($conn, $pid));
@@ -178,7 +177,7 @@ try {
         $id = bin2hex(random_bytes(16));
 
         $conn->begin_transaction();
-        // Abandon first. Abandoned games are never read by skill(), so this cannot affect the level.
+        // abandon the old game first. skill() ignores abandoned ones
         q($conn, "UPDATE games SET status = 'abandoned' WHERE player_id = ? AND status = 'playing'", 'i', $pid);
         $level = skill($conn, $pid, $size)['next_level'];
         $board = json_encode(shuffled($size, $level));
@@ -195,8 +194,7 @@ try {
         $index = $in['index'] ?? null;
         if (!is_string($id) || !is_int($index)) fail(400, 'invalid_request', 'game_id and index are required.');
 
-        // Everything below is one transaction. A fail() before commit exits
-        // without committing, so MySQL/MariaDB rolls it back automatically.
+        // all one transaction. if fail() runs before commit, mysql rolls it back
         $conn->begin_transaction();
         $g = row($conn, "SELECT * FROM games WHERE id = ? AND player_id = ? FOR UPDATE", 'si', $id, $pid);
         if (!$g) fail(404, 'not_found', 'Game not found.');
@@ -218,7 +216,7 @@ try {
           'sisiis', json_encode($board), $n, $status, $end, $dur, $id);
 
         if ($won) {
-            $xp = (int)$g['size'] * (int)$g['size']; // bigger board = more XP
+            $xp = (int)$g['size'] * (int)$g['size']; // bigger board = more xp
             q($conn, "UPDATE players SET games_won = games_won + 1, xp = xp + ? WHERE id = ?", 'ii', $xp, $pid);
             $wins = (int)row($conn, "SELECT games_won FROM players WHERE id = ?", 'i', $pid)['games_won'];
             if (isset(REWARDS[$wins])) {
@@ -231,7 +229,7 @@ try {
 
     case 'hint':
     case 'preview':
-        // Spend one hint or preview. Locked row + transaction, so double-clicks cannot overspend.
+        // use up a hint or preview. row is locked so double clicks can't overspend
         $pid = needLogin();
         $id = $in['game_id'] ?? null;
         if (!is_string($id)) fail(400, 'invalid_request', 'game_id is required.');
@@ -246,15 +244,59 @@ try {
         if ((int)$g[$col] >= allowance((int)$g['difficulty'])[$kind]) {
             fail(409, 'none_left', 'No ' . $kind . ' left for this puzzle.');
         }
-        q($conn, "UPDATE games SET $col = $col + 1 WHERE id = ?", 's', $id);   // $col is one of two fixed names
+        q($conn, "UPDATE games SET $col = $col + 1 WHERE id = ?", 's', $id);   // $col is always one of the two names above
         $conn->commit();
 
         $data = view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id));
         if ($action === 'hint') $data['hint_index'] = bestMove(json_decode($g['board']), (int)$g['size']);
         out(200, $data);
 
+    case 'reset':
+        // back to this game's starting board. timer keeps going + used hints stay used
+        $pid = needLogin();
+        $id = $in['game_id'] ?? null;
+        if (!is_string($id)) fail(400, 'invalid_request', 'game_id is required.');
+
+        $conn->begin_transaction();
+        $g = row($conn, "SELECT * FROM games WHERE id = ? AND player_id = ? FOR UPDATE", 'si', $id, $pid);
+        if (!$g) fail(404, 'not_found', 'Game not found.');
+        if ($g['status'] !== 'playing') fail(409, 'game_over', 'Game is not in progress.');
+        q($conn, "DELETE FROM moves WHERE game_id = ?", 's', $id);   // so move numbers can start at 1 again
+        q($conn, "UPDATE games SET board = initial_board, moves = 0 WHERE id = ?", 's', $id);
+        $conn->commit();
+        out(200, view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id)));
+
+    case 'leaderboard':
+        // top 10 fastest wins for one board size, everyone included
+        $size = (int)($_GET['size'] ?? 0);
+        if (!in_array($size, [3, 4, 6, 8, 10], true)) fail(400, 'invalid_size', 'Size must be 3, 4, 6, 8 or 10.');
+        out(200, rows($conn,
+            "SELECT p.username, g.difficulty, g.moves, g.duration, g.finished_at
+             FROM games g JOIN players p ON p.id = g.player_id
+             WHERE g.size = ? AND g.status = 'won'
+             ORDER BY g.duration, g.moves LIMIT 10", 'i', $size));
+
+    case 'stats':
+        // read only: totals per board size + your last 10 wins (difficulty history)
+        $pid = needLogin();
+        $bySize = rows($conn,
+            "SELECT size,
+                    COUNT(*) AS played,
+                    SUM(status = 'won') AS won,
+                    SUM(status = 'abandoned') AS abandoned,
+                    ROUND(AVG(CASE WHEN status = 'won' THEN moves END)) AS avg_moves,
+                    ROUND(AVG(CASE WHEN status = 'won' THEN duration END)) AS avg_time,
+                    MIN(CASE WHEN status = 'won' THEN duration END) AS best_time
+             FROM games WHERE player_id = ?
+             GROUP BY size ORDER BY size", 'i', $pid);
+        $history = rows($conn,
+            "SELECT size, difficulty, moves, duration, hints_used, finished_at
+             FROM games WHERE player_id = ? AND status = 'won'
+             ORDER BY finished_at DESC LIMIT 10", 'i', $pid);
+        out(200, ['by_size' => $bySize, 'history' => $history]);
+
     case 'skill':
-        // Read-only: shows the runs used and the level the NEXT game will get (the prediction).
+        // read only: last 3 wins + the level the next game will get
         $pid = needLogin();
         $size = (int)($_GET['size'] ?? 0);
         if (!in_array($size, [3, 4, 6, 8, 10], true)) fail(400, 'invalid_size', 'Size must be 3, 4, 6, 8 or 10.');

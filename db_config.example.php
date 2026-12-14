@@ -1,6 +1,6 @@
 <?php
-// Copy this file to db_config.php and fill in your course-assigned Codd MySQL values.
-// db_config.php is in .gitignore: never commit it.
+// copy to db_config.php and put your codd mysql login in
+// db_config.php is gitignored, never commit it
 return [
     'host' => 'localhost',
     'user' => 'YOUR_DB_USER',

@@ -1,4 +1,4 @@
--- Run ONCE in the MySQL CLI on Codd:
+-- run once in the mysql cli on codd:
 --   mysql -u mdacanay2 -p mdacanay2 < migration_hints.sql
 ALTER TABLE games
     ADD COLUMN hints_used    TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER moves,
