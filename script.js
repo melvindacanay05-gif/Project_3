@@ -1,6 +1,6 @@
 // ---------- state (one source of truth) ----------
 const state = {
-    gameId: null, size: 4, version: "4x4", difficulty: 1, hintsLeft: 0, previewsLeft: 0,
+    gameId: null, size: 4, mode: "reindeer", version: "4x4", difficulty: 1, hintsLeft: 0, previewsLeft: 0, boosts: 0,
     board: [], moves: 0, status: "idle", elapsed: 0, syncedAt: 0
 };
 let busy = false;
@@ -54,7 +54,11 @@ function render(animate) {
     const px = state.size >= 8 ? 45 : 70;
     boardDiv.style.setProperty("--t", px + "px");
     boardDiv.style.gridTemplateColumns = `repeat(${state.size}, ${px}px)`;
+    // remember which tile had keyboard focus so we can put it back after redrawing
+    const focusIdx = [...boardDiv.children].indexOf(document.activeElement);
     boardDiv.innerHTML = "";
+    boardDiv.dataset.mode = state.mode;   // css uses this for the number style
+    boardDiv.dataset.level = state.difficulty;   // css colors the frame by level
 
     const canMove = state.status === "playing" && !previewing ? movable() : [];
     // during a preview, draw the solved board instead
@@ -66,11 +70,31 @@ function render(animate) {
         const b = document.createElement("button");
         b.className = "tile" + (tile === 0 ? " empty" : "") + (canMove.includes(i) ? " movable" : "");
         b.dataset.tile = tile;
-        b.textContent = tile || "";
+        // once you win, the empty spot gets the last slice so the full picture shows
+        const filled = !tile && state.status === "won";
+        if (tile || filled) {
+            // slice of the picture this tile shows = where it sits when solved
+            const n = state.size, home = tile ? tile - 1 : n * n - 1;
+            b.style.backgroundImage = `url(images/${state.mode}.png)`;
+            b.style.backgroundSize = `${n * 100}% ${n * 100}%`;
+            b.style.backgroundPosition = `${(home % n) / (n - 1) * 100}% ${Math.floor(home / n) / (n - 1) * 100}%`;
+        }
+        if (filled) {
+            b.className = "tile" + (reducedMotion() ? "" : " fade-in");   // no fade if motion is off
+            b.setAttribute("aria-label", "picture complete");
+        } else if (tile) {
+            const num = document.createElement("span");
+            num.className = "num";
+            num.textContent = tile;
+            b.appendChild(num);
+            b.setAttribute("aria-label", "tile " + tile + (canMove.includes(i) ? ", can move" : ""));
+        } else {
+            b.setAttribute("aria-label", "empty space");
+        }
         b.onclick = () => clickTile(i);
         boardDiv.appendChild(b);
 
-        if (animate && tile && old[tile]) {
+        if (animate && !reducedMotion() && tile && old[tile]) {   // no slide with reduced motion
             const n = b.getBoundingClientRect();
             b.animate(
                 [{ transform: `translate(${old[tile].left - n.left}px, ${old[tile].top - n.top}px)` },
@@ -79,6 +103,8 @@ function render(animate) {
             );
         }
     });
+
+    if (focusIdx >= 0 && boardDiv.children[focusIdx]) boardDiv.children[focusIdx].focus();
 
     document.getElementById("moves").textContent = state.moves;
     document.getElementById("level").textContent = state.difficulty;
@@ -89,13 +115,16 @@ function render(animate) {
     $("btnHint").disabled = !playing || previewing || state.hintsLeft <= 0;
     $("btnPreview").disabled = !playing || previewing || state.previewsLeft <= 0;
     $("btnReset").disabled = !playing || previewing;
+    $("btnSleigh").textContent = `Guide My Sleigh Tonight! (${state.boosts})`;
+    $("btnSleigh").disabled = !playing || previewing || state.boosts <= 0;
     document.getElementById("size").value = state.size;
+    $("mode").value = state.mode;
     say(state.status === "won" ? `Solved in ${state.moves} moves and ${fmt(state.elapsed)}!` : "");
 }
 
 // timer ticks here, every server reply resyncs it
 setInterval(() => {
-    const t = state.status === "playing"
+    const t = state.status === "playing" && state.started   // no ticking before the first move
         ? state.elapsed + (performance.now() - state.syncedAt) / 1000
         : state.elapsed;
     document.getElementById("timer").textContent = fmt(t);
@@ -104,8 +133,8 @@ setInterval(() => {
 // ---------- game controller ----------
 function apply(data, animate) {
     Object.assign(state, {
-        gameId: data.game_id, size: data.size, version: data.version, difficulty: data.difficulty,
-        hintsLeft: data.hints_left, previewsLeft: data.previews_left,
+        gameId: data.game_id, size: data.size, mode: data.mode, version: data.version, difficulty: data.difficulty,
+        hintsLeft: data.hints_left, previewsLeft: data.previews_left, boosts: data.boosts, started: data.started,
         board: data.board, moves: data.moves, status: data.status,
         elapsed: data.elapsed, syncedAt: performance.now()
     });
@@ -114,16 +143,25 @@ function apply(data, animate) {
 }
 
 // ---------- auth ----------
+let giftsShown = null;   // null = first load, so old gifts aren't announced
 function showLoggedIn(profile) {
     document.getElementById("auth").style.display = profile ? "none" : "";
     document.getElementById("game").style.display = profile ? "" : "none";
+    if (!profile) { chaptersShown = null; giftsShown = null; }   // next login starts fresh
     if (profile) {
         const rewards = profile.rewards.map(r => r.name).join(", ") || "none yet";
         document.getElementById("profile").textContent =
             `${profile.username} | Level ${profile.level} | XP ${profile.xp} | ` +
-            `Played ${profile.games_played} | Won ${profile.games_won} | Rewards: ${rewards}`;
+            `Played ${profile.games_played} | Won ${profile.games_won} | Gifts: ${rewards} | ` +
+            `Bonus hints: ${profile.bonus_hints} | Sleigh boosts: ${profile.boosts}`;
+        // a new gift showed up: say which one
+        if (giftsShown !== null && profile.rewards.length > giftsShown) {
+            say($("message").textContent + ` New gift: ${profile.rewards[profile.rewards.length - 1].name}! +1 bonus hint.`);
+        }
+        giftsShown = profile.rewards.length;
         showStats();
         showLeaderboard();
+        showStory(profile.games_won);
     }
 }
 
@@ -157,9 +195,9 @@ async function refreshProfile() {
 // ---------- audio ----------
 // sound starts off every time (even after reload). same button turns it on and off
 // win sound only plays if sound is on
-const music = new Audio("music.mp3");
+const music = new Audio("audio/music.mp3");
 music.loop = true;
-const winSound = new Audio("win.mp3");
+const winSound = new Audio("audio/win.mp3");
 let soundOn = false;
 
 function toggleSound() {
@@ -182,6 +220,50 @@ function intensify() {
     const playing = state.status === "playing";
     music.playbackRate = playing ? Math.min(1.3, 1 + state.moves / 150) : 1;
     music.volume = playing ? Math.min(0.8, 0.4 + state.moves / 250) : 0.4;
+}
+
+// night from 7pm to 7am by default, the theme button flips it
+const hour = new Date().getHours();
+let night = hour >= 19 || hour < 7;
+
+function applyTheme() {
+    document.body.classList.toggle("night", night);
+    $("btnTheme").textContent = "Theme: " + (night ? "night" : "day");
+    $("btnTheme").setAttribute("aria-pressed", String(night));
+}
+function toggleTheme() {
+    night = !night;
+    applyTheme();
+}
+
+// motion starts from the system setting, the motion button flips it
+let motionOn = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reducedMotion = () => !motionOn;
+
+function toggleMotion() {
+    motionOn = !motionOn;
+    updateMotionButton();
+}
+function updateMotionButton() {
+    $("btnMotion").textContent = "Motion: " + (motionOn ? "on" : "off");
+    $("btnMotion").setAttribute("aria-pressed", String(motionOn));
+}
+
+// drop ~40 ❄ from the top on a win, no images needed. skipped with reduced motion
+function snow() {
+    if (reducedMotion()) return;
+    for (let i = 0; i < 40; i++) {
+        const f = document.createElement("span");
+        f.className = "flake";
+        f.textContent = "❄";
+        f.setAttribute("aria-hidden", "true");
+        f.style.left = Math.random() * 100 + "vw";
+        f.style.fontSize = 12 + Math.random() * 20 + "px";
+        f.style.animationDuration = 2 + Math.random() * 2 + "s";
+        f.style.animationDelay = Math.random() + "s";
+        document.body.appendChild(f);
+        setTimeout(() => f.remove(), 5000);
+    }
 }
 
 function playWin() {
@@ -227,7 +309,7 @@ function localShuffle(n) {
 // start a fresh local board (no hints/previews offline)
 function goOffline(size = state.size) {
     Object.assign(state, {
-        offline: true, gameId: null, size, difficulty: 1, hintsLeft: 0, previewsLeft: 0,
+        offline: true, gameId: null, size, difficulty: 1, hintsLeft: 0, previewsLeft: 0, boosts: 0, started: false,
         board: localShuffle(size), moves: 0, status: "playing", elapsed: 0, syncedAt: performance.now()
     });
     state.initial = state.board.slice();
@@ -240,14 +322,61 @@ function goOffline(size = state.size) {
 
 function localMove(i) {
     if (!localSlide(state.board, state.size, i)) return;
+    if (!state.started) { state.started = true; state.elapsed = 0; state.syncedAt = performance.now(); }   // first move starts the clock
     state.moves++;
     if (localSolved(state.board)) {
         state.elapsed += (performance.now() - state.syncedAt) / 1000;
         state.syncedAt = performance.now();
         state.status = "won";
         playWin();
+        snow();
     }
     render(true);
+}
+
+// ---------- story mode ----------
+// each episode unlocks after this many total wins (wins come from the server)
+const STORY = [
+    { wins: 1, title: "EPISODE 1 - A Bad Wake-Up Call",
+      text: "Rudolph wakes up on December 23rd locked in the Grinch's cave, and the only way out is a door covered in sliding tiles." },
+    { wins: 3, title: "EPISODE 2 - Another One",
+      text: "Behind the first door is, of course, a second door, while the Grinch heckles him through a stolen megaphone and throws a chicken wing bone at Rudolph, promptly missing and getting irritated." },
+    { wins: 5, title: "EPISODE 3 - Whose Side Is This Guy On?",
+      text: "An elf who woke up late to catch the Polar Express ride to his shift at the toy factory in 2011 is now giving awful tile advice." },
+    { wins: 8, title: "EPISODE 4 - Just in Time",
+      text: "The last door swings open onto Santa's hangar just in time, and Christmas is back on (the Grinch throws another chicken wing bone at Santa's sleigh as he takes off and misses again)." }
+]
+let chaptersShown = null;   // null = first load, so we don't announce old chapters
+
+function showStory(wins) {
+    const box = $("storyChapters");
+    box.innerHTML = "";
+    const unlocked = STORY.filter(c => wins >= c.wins).length;
+    const current = Math.max(unlocked - 1, 0);   // latest unlocked episode (or episode 1 if none yet)
+    STORY.forEach((c, i) => {
+        // every episode gets a box, the current one gets a thick border
+        const ep = document.createElement("div");
+        ep.className = "episode" + (i === current ? " current" : "");
+        if (i === current) ep.setAttribute("aria-current", "step");
+        if (wins >= c.wins) {
+            const h = document.createElement("h3");
+            h.textContent = c.title;
+            const p = document.createElement("p");
+            p.textContent = c.text;
+            ep.append(h, p);
+        } else {
+            const p = document.createElement("p");
+            p.className = "locked";
+            p.textContent = `${c.title.split(" - ")[0]}: win ${c.wins - wins} more game${c.wins - wins === 1 ? "" : "s"} to unlock`;
+            ep.append(p);
+        }
+        box.append(ep);
+    });
+    // a win just unlocked a new episode: tell the player
+    if (chaptersShown !== null && unlocked > chaptersShown) {
+        say($("message").textContent + " New story episode unlocked!");
+    }
+    chaptersShown = unlocked;
 }
 
 // ---------- stats panel ----------
@@ -269,8 +398,8 @@ async function showLeaderboard() {
     try {
         const rows = await api("leaderboard", "GET", null, "&size=" + state.size);
         $("lbTitle").textContent = `leaderboard ${state.size}x${state.size} (fastest wins)`;
-        fillTable("leaderboard", ["#", "player", "level", "moves", "time", "date"],
-            rows.map((r, i) => [i + 1, r.username, r.difficulty, r.moves, fmt(r.duration),
+        fillTable("leaderboard", ["#", "player", "mode", "level", "moves", "time", "date"],
+            rows.map((r, i) => [i + 1, r.username, r.mode, r.difficulty, r.moves, fmt(r.duration),
                                 new Date(r.finished_at * 1000).toLocaleDateString()]));
     } catch (e) { /* extra, don't block the game */ }
 }
@@ -283,19 +412,20 @@ async function showStats() {
             ["size", "played", "won", "abandoned", "avg moves", "avg time", "best time"],
             s.by_size.map(r => [`${r.size}x${r.size}`, r.played, r.won, r.abandoned, r.avg_moves ?? "-", t(r.avg_time), t(r.best_time)]));
         fillTable("statsHistory",
-            ["date", "size", "level", "moves", "time", "hints"],
-            s.history.map(r => [new Date(r.finished_at * 1000).toLocaleDateString(), `${r.size}x${r.size}`,
+            ["date", "size", "mode", "level", "moves", "time", "hints"],
+            s.history.map(r => [new Date(r.finished_at * 1000).toLocaleDateString(), `${r.size}x${r.size}`, r.mode,
                                 r.difficulty, r.moves, fmt(r.duration), r.hints_used]));
     } catch (e) { /* stats are extra, don't block the game */ }
 }
 
 // ---------- game actions ----------
-async function newGame(size = state.size) {
+async function newGame(size = state.size, mode = state.mode) {
+    state.mode = mode;
     if (state.offline) return goOffline(Number(size));
     if (busy) return;
     busy = true;
     try {
-        apply(await api("new", "POST", { size: Number(size) }), false);
+        apply(await api("new", "POST", { size: Number(size), mode }), false);
         await refreshProfile();
         showSkill();
     } catch (e) { serverDown(e) ? goOffline(Number(size)) : say(e.message); }
@@ -310,7 +440,7 @@ async function clickTile(i) {
     busy = true;
     try {
         apply(await api("move", "POST", { game_id: state.gameId, index: i }), true);
-        if (state.status === "won") { playWin(); await refreshProfile(); showSkill(); }
+        if (state.status === "won") { playWin(); snow(); await refreshProfile(); showSkill(); }
     } catch (e) { serverDown(e) ? goOffline() : say(e.message); }
     busy = false;
 }
@@ -326,6 +456,20 @@ async function reset() {
 }
 
 // server picks the move and counts the hint, tile glows for 3 secs
+// guide my sleigh tonight! spends 1 boost, server makes the next 3 best moves
+async function sleigh() {
+    if (busy || previewing || state.status !== "playing") return;
+    busy = true;
+    try {
+        apply(await api("sleigh", "POST", { game_id: state.gameId }), true);
+        say("Your sleigh made the next moves for you!");
+        if (state.status === "won") { playWin(); snow(); }
+        await refreshProfile();
+        showSkill();
+    } catch (e) { serverDown(e) ? goOffline() : say(e.message); }
+    busy = false;
+}
+
 async function hint() {
     if (busy || previewing) return;
     busy = true;
@@ -377,9 +521,15 @@ $("btnLogout").addEventListener("click", logout);
 $("btnNew").addEventListener("click", () => newGame());
 $("btnHint").addEventListener("click", hint);
 $("btnReset").addEventListener("click", reset);
+$("btnSleigh").addEventListener("click", sleigh);
 $("btnPreview").addEventListener("click", preview);
 $("btnSound").addEventListener("click", toggleSound);
+$("btnMotion").addEventListener("click", toggleMotion);
+updateMotionButton();   // show the starting state from the system setting
 $("size").addEventListener("change", e => setSize(e.target.value));
+$("mode").addEventListener("change", e => newGame(state.size, e.target.value));
+$("btnTheme").addEventListener("click", toggleTheme);
+applyTheme();   // starts from the real time of day
 ["user", "email", "pass"].forEach(id => $(id).addEventListener("keydown", e => {
     if (e.key === "Enter") auth($("email").value.trim() ? "register" : "login");
 }));

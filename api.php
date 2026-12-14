@@ -3,8 +3,19 @@ session_start();
 header('Content-Type: application/json');
 const DEBUG = false; // true = show raw db errors, only for local testing
 
-// wins needed for each reward
-const REWARDS = [1 => 'First Win', 5 => 'Five Wins', 10 => 'Ten Wins'];
+// picture modes a game can use
+const MODES = ['reindeer', 'elf', 'santa'];
+
+// gifts: name => what you need. each new gift = +1 bonus hint
+const GIFTS = [
+    'First Win'        => ['wins', 1],
+    'Five Wins'        => ['wins', 5],
+    'Ten Wins'         => ['wins', 10],
+    '10 Games Played'  => ['played', 10],
+    '25 Tiles Solved'  => ['tiles', 25],
+];
+// "guide my sleigh tonight!" makes this many moves for you
+const SLEIGH_MOVES = 3;
 
 function out($status, $data = null) {
     http_response_code($status);
@@ -111,19 +122,60 @@ function signIn($pid) {
     session_regenerate_id(true);
     $_SESSION['pid'] = $pid;
 }
+// game row + the player's bonus hints and sleigh boosts
+function game($conn, $id) {
+    return row($conn, "SELECT g.*, p.bonus_hints, p.boosts FROM games g JOIN players p ON p.id = g.player_id WHERE g.id = ?", 's', $id);
+}
+
+// hand out any gifts the player just earned (+1 bonus hint each)
+function giveGifts($conn, $pid) {
+    $p = row($conn, "SELECT games_won, games_played FROM players WHERE id = ?", 'i', $pid);
+    $tiles = (int)row($conn, "SELECT COALESCE(SUM(size * size - 1), 0) AS t FROM games WHERE player_id = ? AND status = 'won'", 'i', $pid)['t'];
+    $have = ['wins' => (int)$p['games_won'], 'played' => (int)$p['games_played'], 'tiles' => $tiles];
+    foreach (GIFTS as $name => [$kind, $need]) {
+        if ($have[$kind] < $need) continue;
+        // insert ignore = only the first time counts, so the hint is only given once
+        $s = q($conn, "INSERT IGNORE INTO player_rewards (player_id, reward) VALUES (?, ?)", 'is', $pid, $name);
+        if ($s->affected_rows === 1) q($conn, "UPDATE players SET bonus_hints = bonus_hints + 1 WHERE id = ?", 'i', $pid);
+    }
+}
+
+// save a board after moves. handles the win: xp, gifts, and a sleigh boost on level 3-4
+function saveBoard($conn, $pid, $g, $board, $moveCount) {
+    $now = time();
+    // first move starts the clock (reset never sets it back to 0, so reset can't restart it)
+    if ((int)$g['started_at'] === 0) {
+        $g['started_at'] = $now;
+        q($conn, "UPDATE games SET started_at = ? WHERE id = ?", 'is', $now, $g['id']);
+    }
+    $won = solved($board);
+    q($conn, "UPDATE games SET board = ?, moves = ?, status = ?, finished_at = ?, duration = ? WHERE id = ?",
+      'sisiis', json_encode($board), $moveCount, $won ? 'won' : 'playing',
+      $won ? $now : null, $won ? $now - (int)$g['started_at'] : null, $g['id']);
+    if (!$won) return;
+    $xp = (int)$g['size'] * (int)$g['size'];   // bigger board = more xp
+    $boost = (int)$g['difficulty'] >= 3 ? 1 : 0;   // beat a hard board, earn a sleigh boost
+    q($conn, "UPDATE players SET games_won = games_won + 1, xp = xp + ?, boosts = boosts + ? WHERE id = ?", 'iii', $xp, $boost, $pid);
+    giveGifts($conn, $pid);
+}
+
 function view($g) {
     $end = $g['finished_at'] ?? time();
+    $started = (int)$g['started_at'] > 0;
     return [
         'game_id' => $g['id'], 'size' => (int)$g['size'], 'version' => $g['size'] . 'x' . $g['size'],
+        'mode' => $g['mode'],
         'difficulty' => (int)$g['difficulty'],
-        'hints_left' => allowance((int)$g['difficulty'])['hints'] - (int)$g['hints_used'],
+        'hints_left' => max(0, allowance((int)$g['difficulty'])['hints'] - (int)$g['hints_used']) + (int)$g['bonus_hints'],
+        'boosts' => (int)$g['boosts'],
         'previews_left' => allowance((int)$g['difficulty'])['previews'] - (int)$g['previews_used'],
         'board' => json_decode($g['board']), 'moves' => (int)$g['moves'],
-        'status' => $g['status'], 'elapsed' => (int)$end - (int)$g['started_at'],
+        'status' => $g['status'], 'started' => $started,
+        'elapsed' => $started ? (int)$end - (int)$g['started_at'] : 0,
     ];
 }
 function profile($conn, $pid) {
-    $p = row($conn, "SELECT username, email, xp, games_played, games_won FROM players WHERE id = ?", 'i', $pid);
+    $p = row($conn, "SELECT username, email, xp, games_played, games_won, bonus_hints, boosts FROM players WHERE id = ?", 'i', $pid);
     $p['level'] = 1 + intdiv((int)$p['xp'], 100);
     $p['rewards'] = rows($conn, "SELECT reward AS name FROM player_rewards WHERE player_id = ? ORDER BY earned_at", 'i', $pid);
     return $p;
@@ -173,6 +225,8 @@ try {
         $pid = needLogin();
         $size = $in['size'] ?? null;
         if (!in_array($size, [3, 4, 6, 8, 10], true)) fail(400, 'invalid_size', 'Size must be 3, 4, 6, 8 or 10.');
+        $mode = $in['mode'] ?? 'reindeer';
+        if (!in_array($mode, MODES, true)) fail(400, 'invalid_mode', 'Mode must be reindeer, elf or santa.');
 
         $id = bin2hex(random_bytes(16));
 
@@ -181,12 +235,13 @@ try {
         q($conn, "UPDATE games SET status = 'abandoned' WHERE player_id = ? AND status = 'playing'", 'i', $pid);
         $level = skill($conn, $pid, $size)['next_level'];
         $board = json_encode(shuffled($size, $level));
-        q($conn, "INSERT INTO games (id, player_id, size, difficulty, initial_board, board, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          'siiissi', $id, $pid, $size, $level, $board, $board, time());
+        q($conn, "INSERT INTO games (id, player_id, size, mode, difficulty, initial_board, board, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          'siisissi', $id, $pid, $size, $mode, $level, $board, $board, 0);   // 0 = clock not started yet
         q($conn, "UPDATE players SET games_played = games_played + 1 WHERE id = ?", 'i', $pid);
+        giveGifts($conn, $pid);
         $conn->commit();
 
-        out(201, view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id)));
+        out(201, view(game($conn, $id)));
 
     case 'move':
         $pid = needLogin();
@@ -204,28 +259,12 @@ try {
         if (!slide($board, (int)$g['size'], $index)) fail(422, 'illegal_move', 'That tile cannot move.');
 
         $n = (int)$g['moves'] + 1;
-        $now = time();
-        $won = solved($board);
-        $status = $won ? 'won' : 'playing';
-        $end = $won ? $now : null;
-        $dur = $won ? $now - (int)$g['started_at'] : null;
-
         q($conn, "INSERT INTO moves (game_id, move_number, tile_index, moved_at) VALUES (?, ?, ?, ?)",
-          'siii', $id, $n, $index, $now);
-        q($conn, "UPDATE games SET board = ?, moves = ?, status = ?, finished_at = ?, duration = ? WHERE id = ?",
-          'sisiis', json_encode($board), $n, $status, $end, $dur, $id);
-
-        if ($won) {
-            $xp = (int)$g['size'] * (int)$g['size']; // bigger board = more xp
-            q($conn, "UPDATE players SET games_won = games_won + 1, xp = xp + ? WHERE id = ?", 'ii', $xp, $pid);
-            $wins = (int)row($conn, "SELECT games_won FROM players WHERE id = ?", 'i', $pid)['games_won'];
-            if (isset(REWARDS[$wins])) {
-                q($conn, "INSERT INTO player_rewards (player_id, reward) VALUES (?, ?)", 'is', $pid, REWARDS[$wins]);
-            }
-        }
+          'siii', $id, $n, $index, time());
+        saveBoard($conn, $pid, $g, $board, $n);
         $conn->commit();
 
-        out(200, view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id)));
+        out(200, view(game($conn, $id)));
 
     case 'hint':
     case 'preview':
@@ -242,14 +281,45 @@ try {
         $col  = $action === 'hint' ? 'hints_used' : 'previews_used';
         $kind = $action === 'hint' ? 'hints' : 'previews';
         if ((int)$g[$col] >= allowance((int)$g['difficulty'])[$kind]) {
-            fail(409, 'none_left', 'No ' . $kind . ' left for this puzzle.');
+            // out of free ones. hints can still come from the gift bank
+            $bank = $action === 'hint'
+                ? (int)row($conn, "SELECT bonus_hints FROM players WHERE id = ? FOR UPDATE", 'i', $pid)['bonus_hints'] : 0;
+            if ($bank <= 0) fail(409, 'none_left', 'No ' . $kind . ' left for this puzzle.');
+            q($conn, "UPDATE players SET bonus_hints = bonus_hints - 1 WHERE id = ?", 'i', $pid);
         }
         q($conn, "UPDATE games SET $col = $col + 1 WHERE id = ?", 's', $id);   // $col is always one of the two names above
         $conn->commit();
 
-        $data = view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id));
+        $data = view(game($conn, $id));
         if ($action === 'hint') $data['hint_index'] = bestMove(json_decode($g['board']), (int)$g['size']);
         out(200, $data);
+
+    case 'sleigh':
+        // guide my sleigh tonight! spend 1 boost, the sleigh makes the next 3 best moves
+        $pid = needLogin();
+        $id = $in['game_id'] ?? null;
+        if (!is_string($id)) fail(400, 'invalid_request', 'game_id is required.');
+
+        $conn->begin_transaction();
+        $g = row($conn, "SELECT * FROM games WHERE id = ? AND player_id = ? FOR UPDATE", 'si', $id, $pid);
+        if (!$g) fail(404, 'not_found', 'Game not found.');
+        if ($g['status'] !== 'playing') fail(409, 'game_over', 'Game is not in progress.');
+        $boosts = (int)row($conn, "SELECT boosts FROM players WHERE id = ? FOR UPDATE", 'i', $pid)['boosts'];
+        if ($boosts <= 0) fail(409, 'no_boosts', 'No sleigh boosts left. Win on level 3 or 4 to earn one.');
+        q($conn, "UPDATE players SET boosts = boosts - 1 WHERE id = ?", 'i', $pid);
+
+        $board = json_decode($g['board']);
+        $n = (int)$g['moves'];
+        for ($k = 0; $k < SLEIGH_MOVES && !solved($board); $k++) {
+            $i = bestMove($board, (int)$g['size']);
+            slide($board, (int)$g['size'], $i);
+            $n++;
+            q($conn, "INSERT INTO moves (game_id, move_number, tile_index, moved_at) VALUES (?, ?, ?, ?)",
+              'siii', $id, $n, $i, time());
+        }
+        saveBoard($conn, $pid, $g, $board, $n);
+        $conn->commit();
+        out(200, view(game($conn, $id)));
 
     case 'reset':
         // back to this game's starting board. timer keeps going + used hints stay used
@@ -264,14 +334,14 @@ try {
         q($conn, "DELETE FROM moves WHERE game_id = ?", 's', $id);   // so move numbers can start at 1 again
         q($conn, "UPDATE games SET board = initial_board, moves = 0 WHERE id = ?", 's', $id);
         $conn->commit();
-        out(200, view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id)));
+        out(200, view(game($conn, $id)));
 
     case 'leaderboard':
         // top 10 fastest wins for one board size, everyone included
         $size = (int)($_GET['size'] ?? 0);
         if (!in_array($size, [3, 4, 6, 8, 10], true)) fail(400, 'invalid_size', 'Size must be 3, 4, 6, 8 or 10.');
         out(200, rows($conn,
-            "SELECT p.username, g.difficulty, g.moves, g.duration, g.finished_at
+            "SELECT p.username, g.mode, g.difficulty, g.moves, g.duration, g.finished_at
              FROM games g JOIN players p ON p.id = g.player_id
              WHERE g.size = ? AND g.status = 'won'
              ORDER BY g.duration, g.moves LIMIT 10", 'i', $size));
@@ -290,7 +360,7 @@ try {
              FROM games WHERE player_id = ?
              GROUP BY size ORDER BY size", 'i', $pid);
         $history = rows($conn,
-            "SELECT size, difficulty, moves, duration, hints_used, finished_at
+            "SELECT size, mode, difficulty, moves, duration, hints_used, finished_at
              FROM games WHERE player_id = ? AND status = 'won'
              ORDER BY finished_at DESC LIMIT 10", 'i', $pid);
         out(200, ['by_size' => $bySize, 'history' => $history]);
@@ -304,9 +374,9 @@ try {
 
     case 'state':
         $pid = needLogin();
-        $g = row($conn, "SELECT * FROM games WHERE id = ? AND player_id = ?", 'si', (string)($_GET['game_id'] ?? ''), $pid);
+        $g = row($conn, "SELECT id FROM games WHERE id = ? AND player_id = ?", 'si', (string)($_GET['game_id'] ?? ''), $pid);
         if (!$g) fail(404, 'not_found', 'Game not found.');
-        out(200, view($g));
+        out(200, view(game($conn, $g['id'])));
 
     default:
         fail(404, 'unknown_action', 'Unknown action.');

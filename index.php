@@ -11,22 +11,45 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
     <title>Fifteen Puzzle</title>
     <link rel="stylesheet" href="style.css">
     <style>
-        #board { display: grid; grid-template-columns: repeat(4, 70px); gap: 5px; }
-        .tile { width: var(--t, 70px); height: var(--t, 70px); font-size: 24px; cursor: pointer; }
-        .tile.movable { background-color: #ffe08a; border: 2px solid #e6a800; }
-        .empty { background-color: white; border: none; cursor: default; }
-        .tile.hint { background-color: #ff9aa2; border: 3px solid #c00; }
+        #board { display: grid; grid-template-columns: repeat(4, 70px); gap: 5px;
+                 width: max-content; padding: 6px; border: 5px solid #ccc; border-radius: 10px; }
+        /* board frame color = current level (from the server): green, amber, orange, red */
+        #board[data-level="1"] { border-color: #2fa84f; }
+        #board[data-level="2"] { border-color: #f2b233; }
+        #board[data-level="3"] { border-color: #f07a1a; }
+        #board[data-level="4"] { border-color: #d62d2d; }
+        .tile { width: var(--t, 70px); height: var(--t, 70px); font-size: 24px; cursor: pointer;
+                position: relative; image-rendering: pixelated; background-repeat: no-repeat; }
+        .tile.movable { box-shadow: inset 0 0 0 3px #ffd400; }
+        .empty { background: var(--panel); border: none; cursor: default; }
+        .tile.hint { box-shadow: inset 0 0 0 5px #e00; }
+        /* last piece fades in after the final slide */
+        .fade-in { animation: fadeIn 1s ease-in .15s both; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        .tile:focus-visible { outline: 3px solid var(--fg); outline-offset: 2px; }   /* keyboard focus ring */
+        /* number badge: big on reindeer, small corner on elf, hidden on santa */
+        .num { background: rgba(255,255,255,.85); color: #222; border-radius: 4px; padding: 0 4px; font-weight: bold; }
+        #board[data-mode="elf"] .num { position: absolute; top: 2px; left: 2px; font-size: 11px; padding: 0 2px; }
+        #board[data-mode="santa"] .num { display: none; }
+        /* snow on win: falling ❄ characters (js skips it when motion is off) */
+        .flake { position: fixed; top: -2em; color: #7cc4ff; pointer-events: none; z-index: 50; animation: fall linear forwards; }
+        @keyframes fall { to { transform: translateY(110vh) rotate(360deg); } }
         #board-leaders table, #stats table { border-collapse: collapse; margin: 6px 0 14px; font-size: 14px; }
-        #board-leaders th, #board-leaders td, #stats th, #stats td { border: 1px solid #ccc; padding: 4px 8px; text-align: center; }
-        #stats h2 { font-size: 18px; margin-top: 18px; } #stats h3 { font-size: 15px; }
+        #board-leaders th, #board-leaders td, #stats th, #stats td { border: 1px solid var(--line); padding: 4px 8px; text-align: center; }
+        #stats h2, #story h2 { font-size: 18px; margin-top: 18px; } #stats h3, #story h3 { font-size: 15px; margin: 10px 0 2px; }
+        #story .locked { opacity: .6; font-style: italic; }
+        /* each episode in a box, the current one gets a thick red border */
+        .episode { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; margin: 8px 0; }
+        .episode p { margin: 4px 0; }
+        .episode.current { border: 3px solid #d62d2d; background: var(--panel); }
     </style>
 </head>
 <body>
     <h1>Fifteen Puzzle</h1>
 
     <!-- if you can still see this line, script.js didn't run (it clears it on load) -->
-    <p id="offline" role="status" hidden style="background:#fff3cd;padding:8px;border-radius:6px"></p>
-    <p id="message" style="color:#c00">JavaScript did not load. Press Ctrl+Shift+R to hard refresh, then check the browser console (F12).</p>
+    <p id="offline" role="status" hidden style="background:#fff3cd;color:#222;padding:8px;border-radius:6px"></p>
+    <p id="message" role="status" aria-live="polite">JavaScript did not load. Press Ctrl+Shift+R to hard refresh, then check the browser console (F12).</p>
 
     <div id="auth">
         <input id="user" placeholder="username" autocomplete="username">
@@ -40,7 +63,13 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
         <p id="profile"></p>
         <button type="button" id="btnLogout">Log out</button>
 
-        <select id="size">
+        <select id="mode" aria-label="picture">
+            <option value="reindeer">Reindeer</option>
+            <option value="elf">Elf</option>
+            <option value="santa">Santa</option>
+        </select>
+
+        <select id="size" aria-label="board size">
             <option value="3">3×3</option>
             <option value="4" selected>4×4</option>
             <option value="6">6×6</option>
@@ -59,8 +88,16 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
             <button type="button" id="btnReset">Reset</button>
             <button type="button" id="btnHint">Hint</button>
             <button type="button" id="btnPreview">Preview</button>
+            <button type="button" id="btnSleigh">Guide My Sleigh Tonight!</button>
             <button type="button" id="btnSound" aria-pressed="false">Sound: off</button>
+            <button type="button" id="btnMotion" aria-pressed="true">Motion: on</button>
+            <button type="button" id="btnTheme" aria-pressed="false">Theme: day</button>
         </div>
+
+        <section id="story" aria-labelledby="storyHeading">
+            <h2 id="storyHeading">Story Episodes: Rudolph vs. the Grinch</h2>
+            <div id="storyChapters"></div>
+        </section>
 
         <section id="stats" aria-labelledby="statsHeading">
             <h2 id="statsHeading">your stats</h2>

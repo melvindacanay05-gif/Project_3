@@ -8,6 +8,8 @@ CREATE TABLE players (
     xp            INT UNSIGNED NOT NULL DEFAULT 0,
     games_played  INT UNSIGNED NOT NULL DEFAULT 0,
     games_won     INT UNSIGNED NOT NULL DEFAULT 0,
+    bonus_hints   INT UNSIGNED NOT NULL DEFAULT 0,
+    boosts        INT UNSIGNED NOT NULL DEFAULT 0,
     created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_login    DATETIME NULL
 ) ENGINE=InnoDB;
@@ -16,6 +18,7 @@ CREATE TABLE games (
     id            CHAR(32) PRIMARY KEY,
     player_id     INT UNSIGNED NOT NULL,
     size          TINYINT UNSIGNED NOT NULL,
+    mode          ENUM('reindeer','elf','santa') NOT NULL DEFAULT 'reindeer',
     difficulty    TINYINT UNSIGNED NOT NULL DEFAULT 1,
     initial_board TEXT NOT NULL,
     board         TEXT NOT NULL,
