@@ -15,6 +15,7 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
         .tile { width: var(--t, 70px); height: var(--t, 70px); font-size: 24px; cursor: pointer; }
         .tile.movable { background-color: #ffe08a; border: 2px solid #e6a800; }
         .empty { background-color: white; border: none; cursor: default; }
+        .tile.hint { background-color: #ff9aa2; border: 3px solid #c00; }
     </style>
 </head>
 <body>
@@ -48,6 +49,8 @@ $v = @filemtime(__DIR__ . '/script.js') ?: time();
         <p>Moves: <span id="moves">0</span> | Time: <span id="timer">0:00</span> | Difficulty: Level <span id="level">1</span> of 4</p>
         <p id="skill"></p>
         <button type="button" id="btnNew">New Game</button>
+        <button type="button" id="btnHint">Hint</button>
+        <button type="button" id="btnPreview">Preview</button>
     </div>
 
     <script src="script.js?v=<?= $v ?>"></script>

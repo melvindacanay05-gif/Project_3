@@ -20,6 +20,8 @@ CREATE TABLE games (
     initial_board TEXT NOT NULL,
     board         TEXT NOT NULL,
     moves         INT UNSIGNED NOT NULL DEFAULT 0,
+    hints_used    TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    previews_used TINYINT UNSIGNED NOT NULL DEFAULT 0,
     status        ENUM('playing','won','abandoned') NOT NULL DEFAULT 'playing',
     started_at    INT UNSIGNED NOT NULL,
     finished_at   INT UNSIGNED NULL,

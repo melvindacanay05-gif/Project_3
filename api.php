@@ -54,6 +54,35 @@ function shuffled($size, $level) {
     return $b;
 }
 
+// ---------- assistance: hints and previews ----------
+// Harder level = MORE help, because harder boards are shuffled more. Easy boards need little help.
+// Hints: level, capped at 3 (1, 2, 3, 3). Previews: 1 on levels 1-2, 2 on levels 3-4.
+function allowance($level) {
+    return ['hints' => min($level, 3), 'previews' => $level <= 2 ? 1 : 2];
+}
+// Sum of how far each tile is from its goal square (0 = solved)
+function manhattan($b, $size) {
+    $d = 0;
+    foreach ($b as $i => $t) {
+        if (!$t) continue;
+        $g = $t - 1;
+        $d += abs(intdiv($i, $size) - intdiv($g, $size)) + abs($i % $size - $g % $size);
+    }
+    return $d;
+}
+// Greedy hint: try every legal move, suggest the one that leaves the board closest to solved.
+// Fast on every size, but it is a suggestion, not a guaranteed shortest solution.
+function bestMove($b, $size) {
+    $best = null; $bestD = PHP_INT_MAX;
+    for ($i = 0; $i < count($b); $i++) {
+        $c = $b;
+        if (!slide($c, $size, $i)) continue;
+        $d = manhattan($c, $size);
+        if ($d < $bestD) { $bestD = $d; $best = $i; }
+    }
+    return $best;
+}
+
 // ---------- adaptive difficulty ----------
 // Next level = 1 + number of FAST wins among the player's last 3 WON games at this size.
 // Only status = 'won' rows are read, so abandoned or unfinished games can never change the level.
@@ -88,6 +117,8 @@ function view($g) {
     return [
         'game_id' => $g['id'], 'size' => (int)$g['size'], 'version' => $g['size'] . 'x' . $g['size'],
         'difficulty' => (int)$g['difficulty'],
+        'hints_left' => allowance((int)$g['difficulty'])['hints'] - (int)$g['hints_used'],
+        'previews_left' => allowance((int)$g['difficulty'])['previews'] - (int)$g['previews_used'],
         'board' => json_decode($g['board']), 'moves' => (int)$g['moves'],
         'status' => $g['status'], 'elapsed' => (int)$end - (int)$g['started_at'],
     ];
@@ -197,6 +228,30 @@ try {
         $conn->commit();
 
         out(200, view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id)));
+
+    case 'hint':
+    case 'preview':
+        // Spend one hint or preview. Locked row + transaction, so double-clicks cannot overspend.
+        $pid = needLogin();
+        $id = $in['game_id'] ?? null;
+        if (!is_string($id)) fail(400, 'invalid_request', 'game_id is required.');
+
+        $conn->begin_transaction();
+        $g = row($conn, "SELECT * FROM games WHERE id = ? AND player_id = ? FOR UPDATE", 'si', $id, $pid);
+        if (!$g) fail(404, 'not_found', 'Game not found.');
+        if ($g['status'] !== 'playing') fail(409, 'game_over', 'Game is not in progress.');
+
+        $col  = $action === 'hint' ? 'hints_used' : 'previews_used';
+        $kind = $action === 'hint' ? 'hints' : 'previews';
+        if ((int)$g[$col] >= allowance((int)$g['difficulty'])[$kind]) {
+            fail(409, 'none_left', 'No ' . $kind . ' left for this puzzle.');
+        }
+        q($conn, "UPDATE games SET $col = $col + 1 WHERE id = ?", 's', $id);   // $col is one of two fixed names
+        $conn->commit();
+
+        $data = view(row($conn, "SELECT * FROM games WHERE id = ?", 's', $id));
+        if ($action === 'hint') $data['hint_index'] = bestMove(json_decode($g['board']), (int)$g['size']);
+        out(200, $data);
 
     case 'skill':
         // Read-only: shows the runs used and the level the NEXT game will get (the prediction).
