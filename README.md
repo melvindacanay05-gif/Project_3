@@ -1,4 +1,4 @@
-[README.md](https://github.com/user-attachments/files/36357335/README.md)
+[README.md](https://github.com/user-attachments/files/36357452/README.md)
 # Fifteen Puzzle: Santa's Workshop
 
 CSC 4370 Project 3
@@ -109,24 +109,24 @@ Theme check: at 6:59pm the page is in day mode, at 7:00pm it switches to night.
 - The puzzles view cuts off really long solution paths (about 1,000 characters).
 
 ## Q&A index
-| Question | Video time | 
-Q1 | 1:04
-Q2 | 3:24
-Q3 | 5:05
-Q4 | 8:21
-Q5-Q6 | 11:07
-Q7 & Q9 | 16:11
-Q8 | 18:00 
-Q10 | 20:31
-Adaptive Difficulty (Demo) | 21:57
-Power-ups, gifts, balancing, rejects | 24:58
-Picture modes, themes, story (demo) | 30:31
-D1 | 35:17
-D2 | 36:51
-D3 | 40:21
-D4 | 44:30
-D5 | 47:10
-Q11 | 51:08
+| Question - Video time | 
+| Q1 - 1:04 |
+| Q2 - 3:24 |
+| Q3 - 5:05 |
+| Q4 - 8:21 |
+| Q5-Q6 - 11:07 |
+| Q7 & Q9 - 16:11 |
+| Q8 - 18:00 |
+| Q10 - 20:31 |
+| Adaptive Difficulty (Demo) - 21:57 |
+| Power-ups, gifts, balancing, rejects - 24:58 |
+| Picture modes, themes, story (demo) - 30:31 |
+| D1 - 35:17 |
+| D2 - 36:51 |
+| D3 - 40:21 |
+| D4 - 44:30 |
+| D5 - 47:10 |
+| Q11 - 51:08 |
 
 
 
